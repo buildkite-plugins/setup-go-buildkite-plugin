@@ -1,6 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Set by pre-command when buildkite-cache moved the caches to a job-private root.
+private_root="${SETUP_GO_BUILDKITE_CACHE_ROOT:-}"
+
+remove_private_root() {
+  if [ -n "$private_root" ] && [ -d "$private_root" ]; then
+    # The Go module cache is read-only, so make it writable before removing it.
+    chmod -R u+w "$private_root"
+    rm -rf "$private_root"
+  fi
+}
+trap remove_private_root EXIT
+
 # Set by pre-command only when buildkite-cache is enabled and supported.
 config_file="${SETUP_GO_BUILDKITE_CACHE_CONFIG:-}"
 if [ -z "$config_file" ]; then

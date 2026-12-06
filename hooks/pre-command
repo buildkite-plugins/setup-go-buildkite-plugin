@@ -665,22 +665,22 @@ restore_buildkite_cache() {
   write_buildkite_cache_config "$CACHE_CONFIG_FILE"
 
   # A restore deletes each target before extracting, so only restore into
-  # empty targets. Populated ones may be in use by another job on this machine.
+  # the job-private root. Directories set from the environment may be shared.
   restore_names=()
-  if dirs_empty "${MISE_DIR}/installs/go"; then
+  if under_private_root "${MISE_DIR}/installs/go"; then
     restore_names+=(--name setup_go_toolchain)
   fi
   if grep -qF "name: setup_go_modules" "$CACHE_CONFIG_FILE"; then
-    if dirs_empty "$GO_MOD_CACHE_DIR"; then
+    if under_private_root "$GO_MOD_CACHE_DIR"; then
       restore_names+=(--name setup_go_modules)
     fi
-    if dirs_empty "$GO_BUILD_CACHE_DIR" "$GOLANGCI_LINT_CACHE_DIR"; then
+    if under_private_root "$GO_BUILD_CACHE_DIR" && under_private_root "$GOLANGCI_LINT_CACHE_DIR"; then
       restore_names+=(--name setup_go_build)
     fi
   fi
 
   if [ "${#restore_names[@]}" -eq 0 ]; then
-    echo "Skipping Buildkite Cache restore: the Go cache directories already have contents"
+    echo "Skipping Buildkite Cache restore: the Go cache directories are set outside the job-private cache root"
     return
   fi
 
@@ -691,14 +691,26 @@ restore_buildkite_cache() {
   )
 }
 
-dirs_empty() {
-  local dir
+under_private_root() {
+  [ -n "$PRIVATE_CACHE_ROOT" ] && [[ "$1" == "$PRIVATE_CACHE_ROOT"/* ]]
+}
 
-  for dir in "$@"; do
-    if [ -e "$dir" ] && { [ ! -d "$dir" ] || [ -n "$(ls -A "$dir")" ]; }; then
-      return 1
-    fi
-  done
+# With buildkite-cache on, the default cache root and mise data dir move to a
+# new directory for this job, so a restore can never replace files another job
+# on the same machine is using. post-command removes it.
+use_private_cache_root() {
+  PRIVATE_CACHE_ROOT=""
+  if ! buildkite_cache_enabled || [ "$CACHE_ROOT_SOURCE" = "Buildkite hosted agent cache volume" ] || [ -n "$(plugin_cfg cache-root)" ]; then
+    return
+  fi
+
+  PRIVATE_CACHE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/setup-go-buildkite-cache.XXXXXX")"
+  CACHE_ROOT_SOURCE="job-private Buildkite Cache root"
+  CACHE_ROOT="$PRIVATE_CACHE_ROOT"
+  if [ -z "${MISE_DATA_DIR:-}" ]; then
+    MISE_DIR_SOURCE="$CACHE_ROOT_SOURCE"
+    MISE_DIR="${PRIVATE_CACHE_ROOT}/mise"
+  fi
 }
 
 main() {
@@ -711,6 +723,7 @@ main() {
   resolve_working_directory
   resolve_cache_root
   resolve_mise_dir
+  use_private_cache_root
   resolve_go_cache_dirs
 
   MISE_BIN="${MISE_DIR}/bin"
@@ -761,6 +774,9 @@ main() {
   export_value GOPATH "$GO_PATH_DIR"
   export_value GOMODCACHE "$GO_MOD_CACHE_DIR"
   export_value GOLANGCI_LINT_CACHE "$GOLANGCI_LINT_CACHE_DIR"
+  if [ -n "$PRIVATE_CACHE_ROOT" ]; then
+    export_value SETUP_GO_BUILDKITE_CACHE_ROOT "$PRIVATE_CACHE_ROOT"
+  fi
   if [ -n "$CACHE_CONFIG_FILE" ]; then
     export_value SETUP_GO_BUILDKITE_CACHE_CONFIG "$CACHE_CONFIG_FILE"
     export_value SETUP_GO_BUILDKITE_CACHE_DIR "$WORKING_DIRECTORY"

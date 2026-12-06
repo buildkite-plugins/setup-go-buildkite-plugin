@@ -27,7 +27,6 @@ setup() {
   unset BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE
   unset SETUP_GO_BUILDKITE_CACHE_CONFIG
   unset SETUP_GO_BUILDKITE_CACHE_DIR
-  unset SETUP_GO_BUILDKITE_CACHE_ROOT
   unset BUILDKITE_PLUGIN_SETUP_GO_DIR
   unset BUILDKITE_PLUGIN_SETUP_GO_VERSION
   unset BUILDKITE_PLUGIN_SETUP_GO_VERSION_FILE
@@ -574,7 +573,7 @@ MOCK
   [ "$(grep -n 'cache restore' "${MISE_MOCK_LOG}" | cut -d: -f1)" -lt "$(grep -n '^install .*go@1.24.0' "${MISE_MOCK_LOG}" | cut -d: -f1)" ]
   grep -F "buildkite-agent pwd=${BUILDKITE_BUILD_CHECKOUT_PATH} cache restore --cache-config-file" "${MISE_MOCK_LOG}"
   grep -F "      - \"${MISE_DATA_DIR}/installs/go\"" "${TEST_TMPDIR}/cache-config.yml"
-  grep -E "      - \"${TMPDIR:-/tmp}/setup-go-buildkite-cache\.[A-Za-z0-9]+/go/pkg/mod\"" "${TEST_TMPDIR}/cache-config.yml"
+  grep -F '      - "../.setup-go-buildkite-cache/go/pkg/mod"' "${TEST_TMPDIR}/cache-config.yml"
   grep -F '      - checksum: ["go.mod"]' "${TEST_TMPDIR}/cache-config.yml"
 
   # shellcheck disable=SC1090
@@ -632,7 +631,7 @@ MOCK
   run ! grep -F "SETUP_GO_BUILDKITE_CACHE_CONFIG" "${BUILDKITE_ENV_FILE}"
 }
 
-@test "buildkite-cache restores only into a new job-private cache root" {
+@test "buildkite-cache restores only into the agent-private cache root" {
   write_buildkite_agent_mock
   export BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE="true"
   export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
@@ -644,28 +643,31 @@ MOCK
   [ "${status}" -eq 0 ]
   # shellcheck disable=SC1090
   . "${BUILDKITE_ENV_FILE}"
-  [[ "${SETUP_GO_BUILDKITE_CACHE_ROOT}" == "${TMPDIR:-/tmp}"/setup-go-buildkite-cache.* ]]
-  [ "${GOCACHE}" = "${SETUP_GO_BUILDKITE_CACHE_ROOT}/go/build" ]
+  [ "${GOCACHE}" = "${TEST_TMPDIR}/.setup-go-buildkite-cache/go/build" ]
   # The toolchain (MISE_DATA_DIR) and GOMODCACHE come from the environment, so they may be shared.
   grep -F "cache restore" "${MISE_MOCK_LOG}" | grep -F -- "--name setup_go_build"
   run ! grep -F -- "--name setup_go_toolchain" "${MISE_MOCK_LOG}"
   run ! grep -F -- "--name setup_go_modules" "${MISE_MOCK_LOG}"
 }
 
-@test "buildkite-cache post-command removes the job-private root after a failed command" {
+@test "buildkite-cache uses the same target paths on every agent" {
   write_buildkite_agent_mock
   export BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE="true"
   export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
 
-  run bash hooks/pre-command
-  [ "${status}" -eq 0 ]
+  for agent in agent-a agent-b; do
+    export BUILDKITE_BUILD_CHECKOUT_PATH="${TEST_TMPDIR}/builds/${agent}/org/pipeline"
+    mkdir -p "${BUILDKITE_BUILD_CHECKOUT_PATH}/backend"
+    printf 'module example.com/x\n\ngo 1.24.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/backend/go.mod"
+    export BUILDKITE_PLUGIN_SETUP_GO_DIR="${BUILDKITE_BUILD_CHECKOUT_PATH}/backend"
+    : > "${BUILDKITE_ENV_FILE}"
 
-  # shellcheck disable=SC1090
-  . "${BUILDKITE_ENV_FILE}"
-  mkdir -p "${GOMODCACHE}/example.com/x@v1.0.0"
-  chmod -R a-w "${GOMODCACHE}/example.com"
-  BUILDKITE_COMMAND_EXIT_STATUS=1 run bash hooks/post-command
+    run bash hooks/pre-command
+    [ "${status}" -eq 0 ]
+    grep -A2 "target_paths" "${TEST_TMPDIR}/cache-config.yml" > "${TEST_TMPDIR}/targets-${agent}"
+  done
 
-  [ "${status}" -eq 0 ]
-  [ ! -e "${SETUP_GO_BUILDKITE_CACHE_ROOT}" ]
+  grep -F '      - "../../.setup-go-buildkite-cache/go/pkg/mod"' "${TEST_TMPDIR}/targets-agent-a"
+  diff "${TEST_TMPDIR}/targets-agent-a" "${TEST_TMPDIR}/targets-agent-b"
+  [ -d "${TEST_TMPDIR}/builds/agent-b/org/.setup-go-buildkite-cache/go/pkg/mod" ]
 }

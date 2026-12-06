@@ -87,9 +87,12 @@ The hook restores the Go toolchain, the module cache, and the build and
 golangci-lint caches before Go is installed, and the `post-command` hook saves
 them after the command exits 0. A restore deletes each target directory before
 extracting, so with `buildkite-cache` on the plugin moves its default cache root
-(and the mise data dir, unless `MISE_DATA_DIR` is set) to a new directory for
-the job, restores only into that directory, and removes it in `post-command`.
-Directories set with `cache-root`, `MISE_DATA_DIR`, `GOCACHE`, `GOMODCACHE`, or
+(and the mise data dir, unless `MISE_DATA_DIR` is set) to
+`.setup-go-buildkite-cache` beside the checkout, and only restores into that
+directory. Buildkite's default build path is per agent and an agent runs one job
+at a time, so no other job uses it. The cache config names it by its path
+relative to the working directory, so entries match across agents. Directories
+set with `cache-root`, `MISE_DATA_DIR`, `GOCACHE`, `GOMODCACHE`, or
 `GOLANGCI_LINT_CACHE` may be shared with other jobs, so they are saved but never
 restored. The toolchain caches mise's `installs/go`
 directory, keyed by the requested Go version, OS, and architecture. The module cache is keyed by `go.mod`, `go.sum`, and any

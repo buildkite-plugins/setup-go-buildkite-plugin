@@ -619,7 +619,7 @@ write_buildkite_cache_config() {
     echo "      - agent: arch"
     echo "      - $(yaml_string "go-${GO_VERSION}")"
     echo "    target_paths:"
-    echo "      - $(yaml_string "${MISE_DIR}/installs/go")"
+    echo "      - $(yaml_string "$(cache_target_path "${MISE_DIR}/installs/go")")"
     if [ -n "$module_files" ]; then
       echo "  - name: setup_go_modules"
       echo "    cache_key:"
@@ -630,7 +630,7 @@ write_buildkite_cache_config() {
       echo "        fallback_limit: true"
       echo "      - checksum: [${module_files}]"
       echo "    target_paths:"
-      echo "      - $(yaml_string "$GO_MOD_CACHE_DIR")"
+      echo "      - $(yaml_string "$(cache_target_path "$GO_MOD_CACHE_DIR")")"
       echo "  - name: setup_go_build"
       echo "    cache_key:"
       echo "      - setup_go_build_v1"
@@ -640,8 +640,8 @@ write_buildkite_cache_config() {
       echo "        fallback_limit: true"
       echo "      - checksum: [${module_files},\"**/*.go\",\".golangci.*\"]"
       echo "    target_paths:"
-      echo "      - $(yaml_string "$GO_BUILD_CACHE_DIR")"
-      echo "      - $(yaml_string "$GOLANGCI_LINT_CACHE_DIR")"
+      echo "      - $(yaml_string "$(cache_target_path "$GO_BUILD_CACHE_DIR")")"
+      echo "      - $(yaml_string "$(cache_target_path "$GOLANGCI_LINT_CACHE_DIR")")"
     fi
   } > "$config_file"
 }
@@ -665,7 +665,7 @@ restore_buildkite_cache() {
   write_buildkite_cache_config "$CACHE_CONFIG_FILE"
 
   # A restore deletes each target before extracting, so only restore into
-  # the job-private root. Directories set from the environment may be shared.
+  # the agent-private root. Directories set from the environment may be shared.
   restore_names=()
   if under_private_root "${MISE_DIR}/installs/go"; then
     restore_names+=(--name setup_go_toolchain)
@@ -680,7 +680,7 @@ restore_buildkite_cache() {
   fi
 
   if [ "${#restore_names[@]}" -eq 0 ]; then
-    echo "Skipping Buildkite Cache restore: the Go cache directories are set outside the job-private cache root"
+    echo "Skipping Buildkite Cache restore: the Go cache directories are set outside the agent-private cache root"
     return
   fi
 
@@ -695,21 +695,51 @@ under_private_root() {
   [ -n "$PRIVATE_CACHE_ROOT" ] && [[ "$1" == "$PRIVATE_CACHE_ROOT"/* ]]
 }
 
-# With buildkite-cache on, the default cache root and mise data dir move to a
-# new directory for this job, so a restore can never replace files another job
-# on the same machine is using. post-command removes it.
+# With buildkite-cache on, the default cache root and mise data dir move next to
+# the checkout. Buildkite's build path is per agent and an agent runs one job at
+# a time, so a restore can never replace files another job is using.
 use_private_cache_root() {
+  local checkout
+  local depth
+  local working
+
   PRIVATE_CACHE_ROOT=""
+  PRIVATE_CACHE_ROOT_RELATIVE=""
   if ! buildkite_cache_enabled || [ "$CACHE_ROOT_SOURCE" = "Buildkite hosted agent cache volume" ] || [ -n "$(plugin_cfg cache-root)" ]; then
     return
   fi
 
-  PRIVATE_CACHE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/setup-go-buildkite-cache.XXXXXX")"
-  CACHE_ROOT_SOURCE="job-private Buildkite Cache root"
+  checkout="$(cd "${BUILDKITE_BUILD_CHECKOUT_PATH:-$WORKING_DIRECTORY}" && pwd -P)"
+  working="$(cd "$WORKING_DIRECTORY" && pwd -P)"
+  case "$working" in
+    "$checkout"|"$checkout"/*) ;;
+    *)
+      echo "Skipping the job-private Buildkite Cache root: dir is outside the checkout" >&2
+      return
+      ;;
+  esac
+
+  # The relative path from the working directory is the same on every agent, so
+  # it keeps cache addresses stable while each agent gets its own directory.
+  depth="$(printf '%s' "${working#"$checkout"}" | tr -cd '/' | wc -c | tr -d '[:space:]')"
+  PRIVATE_CACHE_ROOT_RELATIVE="$(printf '../%.0s' $(seq 0 "$depth")).setup-go-buildkite-cache"
+  PRIVATE_CACHE_ROOT="$(dirname "$checkout")/.setup-go-buildkite-cache"
+  mkdir -p "$PRIVATE_CACHE_ROOT"
+
+  CACHE_ROOT_SOURCE="agent-private Buildkite Cache root"
   CACHE_ROOT="$PRIVATE_CACHE_ROOT"
   if [ -z "${MISE_DATA_DIR:-}" ]; then
     MISE_DIR_SOURCE="$CACHE_ROOT_SOURCE"
     MISE_DIR="${PRIVATE_CACHE_ROOT}/mise"
+  fi
+}
+
+# Cache targets inside the private root use its relative path; others stay absolute.
+cache_target_path() {
+  if under_private_root "$1"; then
+    printf '%s' "${PRIVATE_CACHE_ROOT_RELATIVE}${1#"$PRIVATE_CACHE_ROOT"}"
+  else
+    printf '%s' "$1"
   fi
 }
 
@@ -774,9 +804,6 @@ main() {
   export_value GOPATH "$GO_PATH_DIR"
   export_value GOMODCACHE "$GO_MOD_CACHE_DIR"
   export_value GOLANGCI_LINT_CACHE "$GOLANGCI_LINT_CACHE_DIR"
-  if [ -n "$PRIVATE_CACHE_ROOT" ]; then
-    export_value SETUP_GO_BUILDKITE_CACHE_ROOT "$PRIVATE_CACHE_ROOT"
-  fi
   if [ -n "$CACHE_CONFIG_FILE" ]; then
     export_value SETUP_GO_BUILDKITE_CACHE_CONFIG "$CACHE_CONFIG_FILE"
     export_value SETUP_GO_BUILDKITE_CACHE_DIR "$WORKING_DIRECTORY"

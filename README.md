@@ -90,8 +90,9 @@ extracting, so with `buildkite-cache` on the plugin moves its default cache root
 (and the mise data dir, unless `MISE_DATA_DIR` is set) to
 `.setup-go-buildkite-cache` beside the checkout, and only restores into that
 directory. Buildkite's default build path is per agent and an agent runs one job
-at a time, so no other job uses it. The cache config names it by its path
-relative to the working directory, so entries match across agents. Directories
+at a time, so no other job uses it. The cache commands run from the checkout's
+parent and name the root and checksum files relative to it, so entries match
+across agents. Directories
 set with `cache-root`, `MISE_DATA_DIR`, `GOCACHE`, `GOMODCACHE`, or
 `GOLANGCI_LINT_CACHE` may be shared with other jobs, so they are saved but never
 restored. The toolchain caches mise's `installs/go`

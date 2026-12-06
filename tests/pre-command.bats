@@ -571,17 +571,17 @@ MOCK
 
   [ "${status}" -eq 0 ]
   [ "$(grep -n 'cache restore' "${MISE_MOCK_LOG}" | cut -d: -f1)" -lt "$(grep -n '^install .*go@1.24.0' "${MISE_MOCK_LOG}" | cut -d: -f1)" ]
-  grep -F "buildkite-agent pwd=${BUILDKITE_BUILD_CHECKOUT_PATH} cache restore --cache-config-file" "${MISE_MOCK_LOG}"
+  grep -F "buildkite-agent pwd=${TEST_TMPDIR} cache restore --cache-config-file" "${MISE_MOCK_LOG}"
   grep -F "      - \"${MISE_DATA_DIR}/installs/go\"" "${TEST_TMPDIR}/cache-config.yml"
-  grep -F '      - "../.setup-go-buildkite-cache/go/pkg/mod"' "${TEST_TMPDIR}/cache-config.yml"
-  grep -F '      - checksum: ["go.mod"]' "${TEST_TMPDIR}/cache-config.yml"
+  grep -F '      - ".setup-go-buildkite-cache/go/pkg/mod"' "${TEST_TMPDIR}/cache-config.yml"
+  grep -F '      - checksum: ["checkout/go.mod"]' "${TEST_TMPDIR}/cache-config.yml"
 
   # shellcheck disable=SC1090
   . "${BUILDKITE_ENV_FILE}"
   BUILDKITE_COMMAND_EXIT_STATUS=0 run bash hooks/post-command
 
   [ "${status}" -eq 0 ]
-  grep -F "buildkite-agent pwd=${BUILDKITE_BUILD_CHECKOUT_PATH} cache save --cache-config-file ${SETUP_GO_BUILDKITE_CACHE_CONFIG}" "${MISE_MOCK_LOG}"
+  grep -F "buildkite-agent pwd=${TEST_TMPDIR} cache save --cache-config-file ${SETUP_GO_BUILDKITE_CACHE_CONFIG}" "${MISE_MOCK_LOG}"
 }
 
 @test "buildkite-cache does not save Go caches after the command fails" {
@@ -667,7 +667,9 @@ MOCK
     grep -A2 "target_paths" "${TEST_TMPDIR}/cache-config.yml" > "${TEST_TMPDIR}/targets-${agent}"
   done
 
-  grep -F '      - "../../.setup-go-buildkite-cache/go/pkg/mod"' "${TEST_TMPDIR}/targets-agent-a"
+  grep -F '      - ".setup-go-buildkite-cache/go/pkg/mod"' "${TEST_TMPDIR}/targets-agent-a"
+  grep -F '"pipeline/backend/go.mod","pipeline/backend/**/*.go"' "${TEST_TMPDIR}/cache-config.yml"
+  grep -F "buildkite-agent pwd=${TEST_TMPDIR}/builds/agent-b/org cache restore" "${MISE_MOCK_LOG}"
   diff "${TEST_TMPDIR}/targets-agent-a" "${TEST_TMPDIR}/targets-agent-b"
   [ -d "${TEST_TMPDIR}/builds/agent-b/org/.setup-go-buildkite-cache/go/pkg/mod" ]
 }

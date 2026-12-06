@@ -593,7 +593,7 @@ yaml_checksum_list() {
 
   for candidate in "$@"; do
     if [ -f "${WORKING_DIRECTORY}/${candidate}" ]; then
-      found+=("$(yaml_string "$candidate")")
+      found+=("$(yaml_string "${CACHE_WORK_PREFIX}${candidate}")")
     fi
   done
 
@@ -638,7 +638,7 @@ write_buildkite_cache_config() {
       echo "      - agent: os"
       echo "      - agent: arch"
       echo "        fallback_limit: true"
-      echo "      - checksum: [${module_files},\"**/*.go\",\".golangci.*\"]"
+      echo "      - checksum: [${module_files},$(yaml_string "${CACHE_WORK_PREFIX}**/*.go"),$(yaml_string "${CACHE_WORK_PREFIX}.golangci.*")]"
       echo "    target_paths:"
       echo "      - $(yaml_string "$(cache_target_path "$GO_BUILD_CACHE_DIR")")"
       echo "      - $(yaml_string "$(cache_target_path "$GOLANGCI_LINT_CACHE_DIR")")"
@@ -686,7 +686,7 @@ restore_buildkite_cache() {
 
   echo "Restoring Go caches from Buildkite Cache"
   (
-    cd "$WORKING_DIRECTORY"
+    cd "$CACHE_RUN_DIR"
     buildkite-agent cache restore --cache-config-file "$CACHE_CONFIG_FILE" "${restore_names[@]}"
   )
 }
@@ -700,11 +700,12 @@ under_private_root() {
 # a time, so a restore can never replace files another job is using.
 use_private_cache_root() {
   local checkout
-  local depth
   local working
 
   PRIVATE_CACHE_ROOT=""
   PRIVATE_CACHE_ROOT_RELATIVE=""
+  CACHE_RUN_DIR="$WORKING_DIRECTORY"
+  CACHE_WORK_PREFIX=""
   if ! buildkite_cache_enabled || [ "$CACHE_ROOT_SOURCE" = "Buildkite hosted agent cache volume" ] || [ -n "$(plugin_cfg cache-root)" ]; then
     return
   fi
@@ -719,11 +720,13 @@ use_private_cache_root() {
       ;;
   esac
 
-  # The relative path from the working directory is the same on every agent, so
-  # it keeps cache addresses stable while each agent gets its own directory.
-  depth="$(printf '%s' "${working#"$checkout"}" | tr -cd '/' | wc -c | tr -d '[:space:]')"
-  PRIVATE_CACHE_ROOT_RELATIVE="$(printf '../%.0s' $(seq 0 "$depth")).setup-go-buildkite-cache"
-  PRIVATE_CACHE_ROOT="$(dirname "$checkout")/.setup-go-buildkite-cache"
+  # The agent only archives targets inside the directory the cache commands run
+  # from, so run them from the checkout's parent and name the private root and
+  # checksum files relative to it. Those paths are the same on every agent.
+  CACHE_RUN_DIR="$(dirname "$checkout")"
+  CACHE_WORK_PREFIX="$(basename "$checkout")${working#"$checkout"}/"
+  PRIVATE_CACHE_ROOT_RELATIVE=".setup-go-buildkite-cache"
+  PRIVATE_CACHE_ROOT="${CACHE_RUN_DIR}/.setup-go-buildkite-cache"
   mkdir -p "$PRIVATE_CACHE_ROOT"
 
   CACHE_ROOT_SOURCE="agent-private Buildkite Cache root"
@@ -806,7 +809,7 @@ main() {
   export_value GOLANGCI_LINT_CACHE "$GOLANGCI_LINT_CACHE_DIR"
   if [ -n "$CACHE_CONFIG_FILE" ]; then
     export_value SETUP_GO_BUILDKITE_CACHE_CONFIG "$CACHE_CONFIG_FILE"
-    export_value SETUP_GO_BUILDKITE_CACHE_DIR "$WORKING_DIRECTORY"
+    export_value SETUP_GO_BUILDKITE_CACHE_DIR "$CACHE_RUN_DIR"
   fi
   mise_exports="$(run_mise env --shell bash "$GO_MISE_TARGET")"
   apply_shell_exports "$mise_exports"

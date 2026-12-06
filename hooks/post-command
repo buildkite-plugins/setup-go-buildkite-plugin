@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Set by pre-command only when buildkite-cache is enabled and supported.
+config_file="${SETUP_GO_BUILDKITE_CACHE_CONFIG:-}"
+if [ -z "$config_file" ]; then
+  exit 0
+fi
+
+# A failed command may have left half-written or tampered caches.
+if [ "${BUILDKITE_COMMAND_EXIT_STATUS:-}" != "0" ]; then
+  echo "Skipping Go Buildkite Cache save: the command exited with ${BUILDKITE_COMMAND_EXIT_STATUS:-unknown status}"
+  exit 0
+fi
+
+echo "~~~ :golang: Save Go caches to Buildkite Cache"
+cd "${SETUP_GO_BUILDKITE_CACHE_DIR:?}"
+buildkite-agent cache save --cache-config-file "$config_file"

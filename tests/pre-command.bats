@@ -572,7 +572,7 @@ MOCK
   [ "${status}" -eq 0 ]
   [ "$(grep -n 'cache restore' "${MISE_MOCK_LOG}" | cut -d: -f1)" -lt "$(grep -n '^install .*go@1.24.0' "${MISE_MOCK_LOG}" | cut -d: -f1)" ]
   grep -F "buildkite-agent pwd=${BUILDKITE_BUILD_CHECKOUT_PATH} cache restore --cache-config-file" "${MISE_MOCK_LOG}"
-  grep -F "      - \"${MISE_DATA_DIR}/installs/go/1.24.0\"" "${TEST_TMPDIR}/cache-config.yml"
+  grep -F "      - \"${MISE_DATA_DIR}/installs/go\"" "${TEST_TMPDIR}/cache-config.yml"
   grep -F "      - \"${HOME}/.cache/setup-go-buildkite-plugin/go/pkg/mod\"" "${TEST_TMPDIR}/cache-config.yml"
   grep -F '      - checksum: ["go.mod"]' "${TEST_TMPDIR}/cache-config.yml"
 
@@ -627,4 +627,32 @@ MOCK
   [ "${status}" -eq 0 ]
   run ! grep -F "buildkite-agent" "${MISE_MOCK_LOG}"
   run ! grep -F "SETUP_GO_BUILDKITE_CACHE_CONFIG" "${BUILDKITE_ENV_FILE}"
+}
+
+@test "buildkite-cache only restores into empty cache directories" {
+  write_buildkite_agent_mock
+  export BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE="true"
+  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
+  printf 'module example.com/x\n\ngo 1.24.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/go.mod"
+  mkdir -p "${HOME}/.cache/setup-go-buildkite-plugin/go/pkg/mod/example.com"
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  grep -F "cache restore --cache-config-file" "${MISE_MOCK_LOG}" | grep -F -- "--name setup_go_toolchain" | grep -F -- "--name setup_go_build"
+  run ! grep -F -- "--name setup_go_modules" "${MISE_MOCK_LOG}"
+}
+
+@test "buildkite-cache skips restore when every cache directory has contents" {
+  write_buildkite_agent_mock
+  export BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE="true"
+  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
+  mkdir -p "${MISE_DATA_DIR}/installs/go/1.23.0"
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  grep -F "Skipping Buildkite Cache restore: the Go cache directories already have contents" <<< "${output}"
+  run ! grep -F "cache restore" "${MISE_MOCK_LOG}"
+  grep -F "export SETUP_GO_BUILDKITE_CACHE_CONFIG=" "${BUILDKITE_ENV_FILE}"
 }

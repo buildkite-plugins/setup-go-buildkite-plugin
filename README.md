@@ -85,8 +85,11 @@ steps:
 
 The hook restores the Go toolchain, the module cache, and the build and
 golangci-lint caches before Go is installed, and the `post-command` hook saves
-them after the command exits 0. The toolchain is keyed by Go version, OS, and
-architecture. The module cache is keyed by `go.mod`, `go.sum`, and any
+them after the command exits 0. A restore deletes each target directory before
+extracting, so the hook only restores into directories that are missing or
+empty; on machines where several agents share cache directories, populated ones
+are left alone and only saved. The toolchain caches mise's `installs/go`
+directory, keyed by the requested Go version, OS, and architecture. The module cache is keyed by `go.mod`, `go.sum`, and any
 workspace files, and the build caches also by `**/*.go` and `.golangci.*`; both
 fall back to the newest entry for the same Go version, OS, and architecture.
 Repositories without Go module files only cache the toolchain. It needs

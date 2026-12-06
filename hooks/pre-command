@@ -601,7 +601,8 @@ yaml_checksum_list() {
 }
 
 # Writes Buildkite Cache definitions for the Go toolchain, module cache, and
-# build caches. Module and build keys fall back to the newest entry for the
+# build caches. The toolchain caches all of installs/go, because a partial
+# version such as 1.24 is only a symlink to the patch release mise installed. Module and build keys fall back to the newest entry for the
 # same OS, architecture, and Go version, so a go.sum or source change starts warm.
 write_buildkite_cache_config() {
   local config_file="$1"
@@ -618,7 +619,7 @@ write_buildkite_cache_config() {
     echo "      - agent: arch"
     echo "      - $(yaml_string "go-${GO_VERSION}")"
     echo "    target_paths:"
-    echo "      - $(yaml_string "${MISE_DIR}/installs/go/${GO_VERSION}")"
+    echo "      - $(yaml_string "${MISE_DIR}/installs/go")"
     if [ -n "$module_files" ]; then
       echo "  - name: setup_go_modules"
       echo "    cache_key:"
@@ -648,6 +649,8 @@ write_buildkite_cache_config() {
 # Restores the Go caches before Go is installed or used. The post-command hook
 # saves them again, using the config path exported here.
 restore_buildkite_cache() {
+  local -a restore_names
+
   if [ "$CACHE_ROOT_SOURCE" = "Buildkite hosted agent cache volume" ]; then
     echo "Skipping Buildkite Cache: Go caches are on the hosted cache volume"
     return
@@ -661,11 +664,41 @@ restore_buildkite_cache() {
   CACHE_CONFIG_FILE="$(mktemp "${TMPDIR:-/tmp}/setup-go-cache.XXXXXX")"
   write_buildkite_cache_config "$CACHE_CONFIG_FILE"
 
+  # A restore deletes each target before extracting, so only restore into
+  # empty targets. Populated ones may be in use by another job on this machine.
+  restore_names=()
+  if dirs_empty "${MISE_DIR}/installs/go"; then
+    restore_names+=(--name setup_go_toolchain)
+  fi
+  if grep -qF "name: setup_go_modules" "$CACHE_CONFIG_FILE"; then
+    if dirs_empty "$GO_MOD_CACHE_DIR"; then
+      restore_names+=(--name setup_go_modules)
+    fi
+    if dirs_empty "$GO_BUILD_CACHE_DIR" "$GOLANGCI_LINT_CACHE_DIR"; then
+      restore_names+=(--name setup_go_build)
+    fi
+  fi
+
+  if [ "${#restore_names[@]}" -eq 0 ]; then
+    echo "Skipping Buildkite Cache restore: the Go cache directories already have contents"
+    return
+  fi
+
   echo "Restoring Go caches from Buildkite Cache"
   (
     cd "$WORKING_DIRECTORY"
-    buildkite-agent cache restore --cache-config-file "$CACHE_CONFIG_FILE"
+    buildkite-agent cache restore --cache-config-file "$CACHE_CONFIG_FILE" "${restore_names[@]}"
   )
+}
+
+dirs_empty() {
+  local dir
+
+  for dir in "$@"; do
+    if [ -e "$dir" ] && { [ ! -d "$dir" ] || [ -n "$(ls -A "$dir")" ]; }; then
+      return 1
+    fi
+  done
 }
 
 main() {

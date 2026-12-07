@@ -95,7 +95,8 @@ parent and name the root and checksum files relative to it, so entries match
 across agents. Directories
 set with `cache-root`, `MISE_DATA_DIR`, `GOCACHE`, `GOMODCACHE`, or
 `GOLANGCI_LINT_CACHE` may be shared with other jobs, so they are saved but never
-restored. The toolchain caches mise's `installs/go`
+restored, except on Buildkite hosted agents, where each job has its own
+ephemeral instance and every directory is safe to restore into. The toolchain caches mise's `installs/go`
 directory, keyed by the requested Go version, OS, and architecture. The module cache is keyed by `go.mod`, `go.sum`, and any
 workspace files, and the build caches also by `**/*.go` and `.golangci.*`; both
 fall back to the newest entry for the same Go version, OS, and architecture.

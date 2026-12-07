@@ -673,3 +673,18 @@ MOCK
   diff "${TEST_TMPDIR}/targets-agent-a" "${TEST_TMPDIR}/targets-agent-b"
   [ -d "${TEST_TMPDIR}/builds/agent-b/org/.setup-go-buildkite-cache/go/pkg/mod" ]
 }
+
+@test "buildkite-cache restores environment-set directories on hosted agents" {
+  write_buildkite_agent_mock
+  export BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE="true"
+  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
+  export BUILDKITE_COMPUTE_TYPE="hosted"
+  export MISE_HOSTED_CACHE_VOLUME_ROOT="${TEST_TMPDIR}/no-volume"
+  export GOMODCACHE="${TEST_TMPDIR}/image-modcache"
+  printf 'module example.com/x\n\ngo 1.24.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/go.mod"
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  grep -F "cache restore" "${MISE_MOCK_LOG}" | grep -F -- "--name setup_go_toolchain" | grep -F -- "--name setup_go_modules" | grep -F -- "--name setup_go_build"
+}

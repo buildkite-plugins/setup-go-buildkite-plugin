@@ -665,22 +665,22 @@ restore_buildkite_cache() {
   write_buildkite_cache_config "$CACHE_CONFIG_FILE"
 
   # A restore deletes each target before extracting, so only restore into
-  # the agent-private root. Directories set from the environment may be shared.
+  # directories no other job can be using. See restorable.
   restore_names=()
-  if under_private_root "${MISE_DIR}/installs/go"; then
+  if restorable "${MISE_DIR}/installs/go"; then
     restore_names+=(--name setup_go_toolchain)
   fi
   if grep -qF "name: setup_go_modules" "$CACHE_CONFIG_FILE"; then
-    if under_private_root "$GO_MOD_CACHE_DIR"; then
+    if restorable "$GO_MOD_CACHE_DIR"; then
       restore_names+=(--name setup_go_modules)
     fi
-    if under_private_root "$GO_BUILD_CACHE_DIR" && under_private_root "$GOLANGCI_LINT_CACHE_DIR"; then
+    if restorable "$GO_BUILD_CACHE_DIR" && restorable "$GOLANGCI_LINT_CACHE_DIR"; then
       restore_names+=(--name setup_go_build)
     fi
   fi
 
   if [ "${#restore_names[@]}" -eq 0 ]; then
-    echo "Skipping Buildkite Cache restore: the Go cache directories are set outside the agent-private cache root"
+    echo "Skipping Buildkite Cache restore: the Go cache directories may be shared with other jobs"
     return
   fi
 
@@ -693,6 +693,13 @@ restore_buildkite_cache() {
 
 under_private_root() {
   [ -n "$PRIVATE_CACHE_ROOT" ] && [[ "$1" == "$PRIVATE_CACHE_ROOT"/* ]]
+}
+
+# Hosted agents run one job per ephemeral instance, so nothing else can be using
+# any directory there, including the image's preset MISE_DATA_DIR. Elsewhere,
+# only the agent-private root is safe to restore into.
+restorable() {
+  [ "${BUILDKITE_COMPUTE_TYPE:-self-hosted}" = "hosted" ] || under_private_root "$1"
 }
 
 # With buildkite-cache on, the default cache root and mise data dir move next to

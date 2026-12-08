@@ -611,12 +611,13 @@ has_go_module_files() {
 # Reports whether the go on the PATH is the requested version, so neither
 # mise nor Buildkite Cache needs to provide it. A partial version such as 1.24
 # matches any 1.24 patch release. GOTOOLCHAIN=local stops go from switching to
-# the toolchain go.mod asks for.
+# the toolchain go.mod asks for. A mise shim is checked against the data dir
+# this hook exports, without installing anything, so it still finds Go later.
 go_on_path_matches() {
   local version
 
   command -v go >/dev/null 2>&1 || return 1
-  version="$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null)" || return 1
+  version="$(MISE_DATA_DIR="$MISE_DIR" MISE_NOT_FOUND_AUTO_INSTALL=false GOTOOLCHAIN=local go env GOVERSION 2>/dev/null)" || return 1
   version="${version#go}"
   [ "$version" = "$GO_VERSION" ] || [[ "$version" == "${GO_VERSION}".* ]]
 }

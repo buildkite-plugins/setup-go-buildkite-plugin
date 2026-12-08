@@ -814,6 +814,11 @@ write_go_on_path_mock() {
 set -euo pipefail
 if [ "${1:-}" = "env" ] && [ "${2:-}" = "GOVERSION" ]; then
   [ "${GOTOOLCHAIN:-}" = "local" ] || { echo "go1.99.0"; exit 0; }
+  # Like a mise shim: only finds Go in the mise data dir it's pointed at.
+  if [ -n "${GO_MOCK_MISE_DATA_DIR:-}" ] && [ "${MISE_DATA_DIR:-${HOME}/.local/share/mise}" != "${GO_MOCK_MISE_DATA_DIR}" ]; then
+    echo "go: not installed" >&2
+    exit 1
+  fi
   echo "go${GO_MOCK_VERSION:?}"
 elif [ "${1:-}" = "env" ] && [ "${2:-}" = "-json" ]; then
   echo "{\"GOVERSION\": \"go${GO_MOCK_VERSION:?}\"}"
@@ -962,4 +967,20 @@ MOCK
 
   run bash -c ". '${BUILDKITE_ENV_FILE}'; printf '%s\\n' \"\$GOBIN\""
   [ "${output}" = "${TEST_TMPDIR}/my-bin" ]
+}
+
+@test "installs Go when a mise shim on the PATH only finds it in another data dir" {
+  write_buildkite_agent_mock
+  write_go_on_path_mock
+  use_buildkite_cache_mise_dir
+  export GO_MOCK_VERSION="1.24.0"
+  export GO_MOCK_MISE_DATA_DIR="${HOME}/.local/share/mise"
+  export BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE="true"
+  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  [[ "${output}" != *"from the PATH: ${TEST_TMPDIR}/mock-bin/go"* ]]
+  grep -F "install pwd=${BUILDKITE_BUILD_CHECKOUT_PATH} install go@1.24.0" "${MISE_MOCK_LOG}"
 }

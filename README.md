@@ -160,18 +160,24 @@ The plugin exports:
 - `GOPATH`
 - `GOLANGCI_LINT_CACHE`
 
-Default `MISE_DATA_DIR` values:
+The plugin picks a cache root and a mise data dir:
 
-- with Buildkite Cache on: `.setup-go-buildkite-cache/mise` beside the checkout
-- `XDG_DATA_HOME/mise` when `XDG_DATA_HOME` is set
-- `~/.local/share/mise` otherwise
+- With Buildkite Cache on, both live in the agent-private
+  `.setup-go-buildkite-cache` beside the checkout (mise in its `mise`
+  subdirectory).
+- Otherwise the cache root is `cache-root` when set, then
+  `$XDG_CACHE_HOME/setup-go-buildkite-plugin`, then
+  `~/.cache/setup-go-buildkite-plugin`. The mise data dir is
+  `<cache-root>/mise` when `cache-root` is set, then `$XDG_DATA_HOME/mise`,
+  then `~/.local/share/mise`, where mise puts it by default.
 
-The Go cache defaults under `cache-root` are:
+A `MISE_DATA_DIR` from the environment always wins. The Go caches go under the
+cache root:
 
-- `GOCACHE=<cache-root>/go/build`
-- `GOPATH=<cache-root>/go`
-- `GOMODCACHE=<cache-root>/go/pkg/mod`
-- `GOLANGCI_LINT_CACHE=<cache-root>/golangci-lint`
+- `GOCACHE=<cache root>/go/build`
+- `GOPATH=<cache root>/go`
+- `GOMODCACHE=<cache root>/go/pkg/mod`
+- `GOLANGCI_LINT_CACHE=<cache root>/golangci-lint`
 
 `PATH` is also prefixed with `${GOBIN:-${GOPATH}/bin}` so installed Go tools remain available in later commands.
 

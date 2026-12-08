@@ -35,13 +35,14 @@ steps:
   # Buildkite Cache scenarios on hosted agents. Each step checks behavior that
   # holds whether its caches are cold or warm.
 
-  # Two modules under one go.work, each in its own keyed step: the build cache
-  # is scoped to the step key, and go uses the go.work above dir.
+  # Two modules under one go.work, each in its own keyed step: each step gets
+  # its own build cache identity, and setup-go and go both use the go.work
+  # above dir.
   - label: ":golang: Smoke: monorepo api"
     key: smoke-monorepo-api
     command:
       - "cd tests/fixtures/monorepo/services/api"
-      - 'test "$${SETUP_GO_STEP}" = smoke-monorepo-api'
+      - 'case "$${SETUP_GO_STEP}" in step-[0-9a-f]*) ;; *) echo "SETUP_GO_STEP=$${SETUP_GO_STEP}"; exit 1 ;; esac'
       - 'test "$$(go env GOWORK)" = "$${BUILDKITE_BUILD_CHECKOUT_PATH}/tests/fixtures/monorepo/go.work"'
       - "go build ./..."
     plugins:
@@ -52,18 +53,18 @@ steps:
     key: smoke-monorepo-worker
     command:
       - "cd tests/fixtures/monorepo/services/worker"
-      - 'test "$${SETUP_GO_STEP}" = smoke-monorepo-worker'
+      - 'case "$${SETUP_GO_STEP}" in step-[0-9a-f]*) ;; *) echo "SETUP_GO_STEP=$${SETUP_GO_STEP}"; exit 1 ;; esac'
       - 'test "$$(go env GOWORK)" = "$${BUILDKITE_BUILD_CHECKOUT_PATH}/tests/fixtures/monorepo/go.work"'
       - "go build ./..."
     plugins:
       - ./:
           dir: tests/fixtures/monorepo/services/worker
 
-  # Steps without a key use a hash of their label, which stays the same
-  # between builds, unlike the step ID.
+  # Steps without a key are identified by their label and dir, which stay the
+  # same between builds, unlike the step ID.
   - label: ":golang: Smoke: keyless step"
     command:
-      - 'case "$${SETUP_GO_STEP}" in label-[0-9]*) ;; *) echo "SETUP_GO_STEP=$${SETUP_GO_STEP}"; exit 1 ;; esac'
+      - 'case "$${SETUP_GO_STEP}" in step-[0-9a-f]*) ;; *) echo "SETUP_GO_STEP=$${SETUP_GO_STEP}"; exit 1 ;; esac'
       - "cd tests/fixtures/monorepo/services/api && go build ./..."
     plugins:
       - ./:

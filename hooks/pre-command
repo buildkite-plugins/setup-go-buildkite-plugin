@@ -611,14 +611,16 @@ has_go_module_files() {
 # Reports whether the go on the PATH is the requested version, so neither
 # mise nor Buildkite Cache needs to provide it. A partial version such as 1.24
 # matches any 1.24 patch release. GOTOOLCHAIN=local stops go from switching to
-# the toolchain go.mod asks for.
+# the toolchain go.mod asks for. Sets PATH_GOROOT to that toolchain's GOROOT.
 go_on_path_matches() {
   local version
 
   command -v go >/dev/null 2>&1 || return 1
   version="$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null)" || return 1
   version="${version#go}"
-  [ "$version" = "$GO_VERSION" ] || [[ "$version" == "${GO_VERSION}".* ]]
+  [ "$version" = "$GO_VERSION" ] || [[ "$version" == "${GO_VERSION}".* ]] || return 1
+  PATH_GOROOT="$(GOTOOLCHAIN=local go env GOROOT 2>/dev/null)" || return 1
+  [ -x "${PATH_GOROOT}/bin/go" ]
 }
 
 # Adds the toolchain cache, which holds mise's installs/go. It only covers a
@@ -770,7 +772,7 @@ main() {
   GO_FROM_PATH=false
   if go_on_path_matches; then
     GO_FROM_PATH=true
-    echo "Using Go ${GO_VERSION} from the PATH: $(command -v go)"
+    echo "Using Go ${GO_VERSION} from the PATH: $(command -v go) (GOROOT ${PATH_GOROOT})"
   fi
 
   select_toolchain_cache
@@ -798,6 +800,11 @@ main() {
   if [ "$GO_FROM_PATH" = false ]; then
     mise_exports="$(run_mise env --shell bash "$GO_MISE_TARGET")"
     apply_shell_exports "$mise_exports"
+  else
+    # The go on the PATH may be a mise shim, which picks a version per
+    # directory, so pin the toolchain that passed the check.
+    export_value GOROOT "$PATH_GOROOT"
+    export_value PATH "${PATH_GOROOT}/bin:${PATH}"
   fi
 
   export_value PATH "${GOBIN:-${GO_BIN_DIR}}:${PATH}"

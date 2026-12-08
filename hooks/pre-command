@@ -632,6 +632,24 @@ has_go_module_files() {
   [ -n "$(find "$WORKING_DIRECTORY" \( -name go.mod -o -name 'go.work*' \) -type f -print -quit 2>/dev/null)" ]
 }
 
+# Hosted images preset MISE_DATA_DIR (for example /mise), which
+# buildkite-cache.yml can't name. Each hosted job has its own ephemeral
+# instance, so nothing else uses that directory: point its installs/go at the
+# private root, moving any Go already installed there, so the toolchain cache
+# restores into and saves from the same place mise uses.
+link_mise_go_installs() {
+  local installs="${MISE_DIR}/installs/go"
+  local target="${PRIVATE_CACHE_ROOT}/mise/installs/go"
+
+  mkdir -p "$(dirname "$installs")" "$(dirname "$target")"
+  if [ -d "$installs" ] && [ ! -L "$installs" ]; then
+    rm -rf "$target"
+    mv "$installs" "$target"
+  fi
+  mkdir -p "$target"
+  ln -sfn "$target" "$installs"
+}
+
 # Picks the caches in buildkite-cache.yml whose directories are in the private
 # root. Directories set from the environment may be shared with other jobs, so
 # they are left alone.
@@ -642,6 +660,9 @@ select_buildkite_caches() {
   fi
 
   if [ "$MISE_DIR" = "${PRIVATE_CACHE_ROOT}/mise" ]; then
+    CACHE_NAMES+=(setup_go_toolchain)
+  elif [ "${BUILDKITE_COMPUTE_TYPE:-self-hosted}" = "hosted" ]; then
+    link_mise_go_installs
     CACHE_NAMES+=(setup_go_toolchain)
   else
     echo "Not caching the Go toolchain in Buildkite Cache: MISE_DATA_DIR is set"

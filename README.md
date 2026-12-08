@@ -91,8 +91,11 @@ Cache on the plugin keeps its caches and mise data in
 `.setup-go-buildkite-cache` beside the checkout. Buildkite's build path is per
 agent and an agent runs one job at a time, so no other job uses it. Directories
 set with `MISE_DATA_DIR`, `GOCACHE`, `GOMODCACHE`, or `GOPATH` may be shared
-with other jobs, so the plugin leaves them alone and doesn't cache them. Setting
-`cache-root` turns Buildkite Cache off. It needs Buildkite agent v4.0.3 or
+with other jobs, so the plugin leaves them alone and doesn't cache them. The
+exception is `MISE_DATA_DIR` on Buildkite hosted agents, whose images preset it
+to `/mise`: each hosted job has its own instance, so the plugin links
+`$MISE_DATA_DIR/installs/go` into `.setup-go-buildkite-cache` and caches the
+toolchain there. Setting `cache-root` turns Buildkite Cache off. It needs Buildkite agent v4.0.3 or
 later; older agents skip it.
 
 Saved entries contain executables that later jobs run, so use a cache registry

@@ -712,3 +712,21 @@ use_private_mise_dir() {
   [[ "${output}" == *"buildkite-agent cache needs agent v4.0.3 or later"* ]]
   run ! grep -F "buildkite-agent" "${MISE_MOCK_LOG}"
 }
+
+@test "buildkite-cache caches the toolchain for a preset MISE_DATA_DIR on hosted agents" {
+  write_buildkite_agent_mock
+  private_root="${TEST_TMPDIR}/.setup-go-buildkite-cache"
+  export BUILDKITE_COMPUTE_TYPE="hosted"
+  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
+  # Go that another plugin already installed into the image's MISE_DATA_DIR.
+  mkdir -p "${MISE_DATA_DIR}/installs/go/1.23.0"
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  grep -F "cache restore" "${MISE_MOCK_LOG}" | grep -E -- "--name setup_go_toolchain$"
+  [ "$(readlink "${MISE_DATA_DIR}/installs/go")" = "${private_root}/mise/installs/go" ]
+  [ -d "${private_root}/mise/installs/go/1.23.0" ]
+  [ -x "${private_root}/mise/installs/go/1.24.0/bin/go" ]
+  grep -F "export MISE_DATA_DIR=${MISE_DATA_DIR}" "${BUILDKITE_ENV_FILE}"
+}

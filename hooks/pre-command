@@ -79,10 +79,6 @@ cleanup_install_mise() {
   rm -rf "$2"
 }
 
-hosted_cache_volume_root() {
-  printf '%s' "${MISE_HOSTED_CACHE_VOLUME_ROOT:-${SETUP_GO_HOSTED_CACHE_VOLUME_ROOT:-/cache/bkcache}}"
-}
-
 resolve_working_directory() {
   local dir_cfg
 
@@ -101,7 +97,6 @@ resolve_working_directory() {
 
 resolve_cache_root() {
   local cache_root_cfg
-  local hosted_root
 
   cache_root_cfg="$(plugin_cfg cache-root)"
   if [ -n "$cache_root_cfg" ]; then
@@ -111,15 +106,8 @@ resolve_cache_root() {
   fi
 
   if [ -n "$PRIVATE_CACHE_ROOT" ]; then
-    CACHE_ROOT_SOURCE="job-private Buildkite Cache root"
+    CACHE_ROOT_SOURCE="agent-private Buildkite Cache root"
     CACHE_ROOT="$PRIVATE_CACHE_ROOT"
-    return
-  fi
-
-  hosted_root="$(hosted_cache_volume_root)"
-  if [ "${BUILDKITE_COMPUTE_TYPE:-self-hosted}" = "hosted" ] && [ -d "$hosted_root" ] && [ -w "$hosted_root" ]; then
-    CACHE_ROOT_SOURCE="Buildkite hosted agent cache volume"
-    CACHE_ROOT="${hosted_root}/setup-go"
     return
   fi
 
@@ -134,8 +122,6 @@ resolve_cache_root() {
 }
 
 resolve_mise_dir() {
-  local hosted_root
-
   if [ -n "${MISE_DATA_DIR:-}" ]; then
     MISE_DIR_SOURCE="MISE_DATA_DIR environment variable"
     MISE_DIR="$MISE_DATA_DIR"
@@ -145,13 +131,6 @@ resolve_mise_dir() {
   if [ -n "$(plugin_cfg cache-root)" ] || [ -n "$PRIVATE_CACHE_ROOT" ]; then
     MISE_DIR_SOURCE="cache root (${CACHE_ROOT_SOURCE})"
     MISE_DIR="${CACHE_ROOT}/mise"
-    return
-  fi
-
-  hosted_root="$(hosted_cache_volume_root)"
-  if [ "${BUILDKITE_COMPUTE_TYPE:-self-hosted}" = "hosted" ] && [ -d "$hosted_root" ] && [ -w "$hosted_root" ]; then
-    MISE_DIR_SOURCE="Buildkite hosted agent cache volume"
-    MISE_DIR="${hosted_root}/mise"
     return
   fi
 
@@ -602,9 +581,9 @@ agent_supports_buildkite_cache() {
 }
 
 # A restore deletes each target before extracting, so Buildkite Cache only
-# manages directories in a job-private root beside the checkout. Buildkite's
+# manages directories in a agent-private root beside the checkout. Buildkite's
 # build path is per agent and an agent runs one job at a time, so no other job
-# uses it. It replaces the hosted cache volume, and is off when cache-root is set.
+# uses it. It is off when cache-root is set.
 resolve_private_cache_root() {
   local checkout
 

@@ -129,21 +129,6 @@ Saved entries contain executables that later jobs run, so use a cache registry
 policy that stops untrusted builds, such as pull requests from forks, from
 saving entries that trusted builds restore.
 
-### Hosted agent cache volumes
-
-```yml
-cache: ".buildkite/cache-volume"
-
-steps:
-  - label: ":golang: Test"
-    plugins:
-      - setup-go#v0.1.1:
-          buildkite-cache: false
-    command: go test ./...
-```
-
-With `buildkite-cache: false` on Buildkite hosted agents, the plugin uses `/cache/bkcache/mise` for `MISE_DATA_DIR` and `/cache/bkcache/setup-go` for Go caches when a cache volume is attached. Buildkite only mounts that volume when the pipeline or step defines `cache`, so you still need to request one in `pipeline.yml`.
-
 ## Configuration
 
 - `version`: Go version to install, for example `1.27.3`. Highest precedence.
@@ -175,10 +160,9 @@ The plugin exports:
 - `GOPATH`
 - `GOLANGCI_LINT_CACHE`
 
-Default `MISE_DATA_DIR` values (without Buildkite Cache, they match `buildkite-plugins/mise-buildkite-plugin`):
+Default `MISE_DATA_DIR` values:
 
 - with Buildkite Cache on: `.setup-go-buildkite-cache/mise` beside the checkout
-- hosted agents with a cache volume and Buildkite Cache off: `/cache/bkcache/mise`
 - `XDG_DATA_HOME/mise` when `XDG_DATA_HOME` is set
 - `~/.local/share/mise` otherwise
 

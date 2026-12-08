@@ -48,8 +48,6 @@ setup() {
   unset GOLANGCI_LINT_CACHE
   unset GOMODCACHE
   unset GOPATH
-  unset MISE_HOSTED_CACHE_VOLUME_ROOT
-  unset SETUP_GO_HOSTED_CACHE_VOLUME_ROOT
   unset XDG_DATA_HOME
   unset XDG_CACHE_HOME
 }
@@ -463,24 +461,20 @@ EOF
   grep -F "env pwd=${BUILDKITE_BUILD_CHECKOUT_PATH} env --shell bash go" "${MISE_MOCK_LOG}"
 }
 
-@test "uses hosted cache volume automatically when buildkite-cache is off" {
+@test "falls back to HOME on hosted agents when buildkite-cache is off" {
   write_buildkite_agent_mock
-  hosted_cache_root="${TEST_TMPDIR}/hosted-cache"
   unset MISE_DATA_DIR
   export BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE="false"
   export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
   export BUILDKITE_COMPUTE_TYPE="hosted"
-  export MISE_HOSTED_CACHE_VOLUME_ROOT="${hosted_cache_root}"
-  write_mise_mock "${hosted_cache_root}/mise"
+  write_mise_mock "${HOME}/.local/share/mise"
 
   run bash hooks/pre-command
 
   [ "${status}" -eq 0 ]
-  grep -F "Using cache root: ${hosted_cache_root}/setup-go (Buildkite hosted agent cache volume)" <<< "${output}"
-  grep -F "Using mise data dir: ${hosted_cache_root}/mise (Buildkite hosted agent cache volume)" <<< "${output}"
-  grep -F "export MISE_DATA_DIR=${hosted_cache_root}/mise" "${BUILDKITE_ENV_FILE}"
-  grep -F "export GOCACHE=${hosted_cache_root}/setup-go/go/build" "${BUILDKITE_ENV_FILE}"
-  grep -F "export GOLANGCI_LINT_CACHE=${hosted_cache_root}/setup-go/golangci-lint" "${BUILDKITE_ENV_FILE}"
+  grep -F "Using cache root: ${HOME}/.cache/setup-go-buildkite-plugin (HOME fallback)" <<< "${output}"
+  grep -F "Using mise data dir: ${HOME}/.local/share/mise (HOME fallback)" <<< "${output}"
+  run ! grep -F "buildkite-agent" "${MISE_MOCK_LOG}"
 }
 
 @test "preserves golangci-lint cache when already set" {
@@ -671,20 +665,17 @@ use_private_mise_dir() {
   run ! grep -F "SETUP_GO_BUILDKITE_CACHES" "${BUILDKITE_ENV_FILE}"
 }
 
-@test "buildkite-cache is on by default on hosted agents and replaces the cache volume" {
+@test "buildkite-cache is on by default on hosted agents" {
   write_buildkite_agent_mock
   use_private_mise_dir
-  hosted_cache_root="${TEST_TMPDIR}/hosted-cache"
-  mkdir -p "${hosted_cache_root}"
   export BUILDKITE_COMPUTE_TYPE="hosted"
-  export MISE_HOSTED_CACHE_VOLUME_ROOT="${hosted_cache_root}"
   export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
   printf 'module example.com/x\n\ngo 1.24.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/go.mod"
 
   run bash hooks/pre-command
 
   [ "${status}" -eq 0 ]
-  grep -F "Using cache root: ${TEST_TMPDIR}/.setup-go-buildkite-cache (job-private Buildkite Cache root)" <<< "${output}"
+  grep -F "Using cache root: ${TEST_TMPDIR}/.setup-go-buildkite-cache (agent-private Buildkite Cache root)" <<< "${output}"
   grep -F "cache restore" "${MISE_MOCK_LOG}" | grep -F -- "--name setup_go_toolchain --name setup_go_modules --name setup_go_build"
 }
 

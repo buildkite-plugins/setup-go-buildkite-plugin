@@ -1,8 +1,9 @@
 # Buildkite Cache configuration used by the buildkite-cache option.
 #
 # The hooks run `buildkite-agent cache restore` and `cache save` from the
-# plugin's agent-private cache root (.setup-go-buildkite-cache beside the
-# checkout), so target paths are relative to it and the same on every agent.
+# plugin's agent-private cache root (.setup-go-buildkite-cache/<agent name>
+# beside the checkout), so target paths are relative to it and the same on
+# every agent.
 # `src` in that root is a symlink to the plugin's working directory (`dir`), so
 # checksum patterns hash the repository's files. pre-command exports
 # SETUP_GO_VERSION and picks which of these caches apply to the job.

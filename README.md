@@ -89,8 +89,12 @@ Repositories without a `go.mod` or `go.work` only cache the toolchain.
 
 A restore deletes each target directory before extracting, so with Buildkite
 Cache on the plugin keeps its caches and mise data in
-`.setup-go-buildkite-cache` beside the checkout. Buildkite's build path is per
-agent and an agent runs one job at a time, so no other job uses it. Directories
+`.setup-go-buildkite-cache/$BUILDKITE_AGENT_NAME` beside the checkout. An agent
+runs one job at a time, so no other job uses it, even when several agents'
+checkouts share a parent directory. Without `BUILDKITE_AGENT_NAME`, the plugin
+doesn't use Buildkite Cache. If a restore fails, for example because the agent
+can't clean a target, the plugin empties the Go cache directories and
+continues without them. Directories
 set with `MISE_DATA_DIR`, `GOCACHE`, `GOMODCACHE`, or `GOPATH` may be shared
 with other jobs, so the plugin leaves them alone and doesn't cache them. The
 exception is `MISE_DATA_DIR` on Buildkite hosted agents, whose images preset it
@@ -163,8 +167,8 @@ The plugin exports:
 The plugin picks a cache root and a mise data dir:
 
 - With Buildkite Cache on, both live in the agent-private
-  `.setup-go-buildkite-cache` beside the checkout (mise in its `mise`
-  subdirectory).
+  `.setup-go-buildkite-cache/$BUILDKITE_AGENT_NAME` beside the checkout (mise
+  in its `mise` subdirectory).
 - Otherwise the cache root is `cache-root` when set, then
   `$XDG_CACHE_HOME/setup-go-buildkite-plugin`, then
   `~/.cache/setup-go-buildkite-plugin`. The mise data dir is

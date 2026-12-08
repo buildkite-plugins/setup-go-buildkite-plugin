@@ -130,9 +130,9 @@ agent_supports_buildkite_cache() {
 # Decides whether this job uses Buildkite Cache, logs why in one line, and sets
 # BUILDKITE_CACHE_ENABLED. When it's on, BUILDKITE_CACHE_ROOT is the
 # agent-private directory that holds the cached directories. A restore deletes
-# each target before extracting, so the root sits beside the checkout:
-# Buildkite's build path is per agent and an agent runs one job at a time, so
-# no other job uses it.
+# each target before extracting, so the root sits beside the checkout, in a
+# directory named after the agent: an agent runs one job at a time, so no other
+# job uses it, even when several agents' checkouts share a parent directory.
 decide_buildkite_cache() {
   local checkout
 
@@ -151,10 +151,14 @@ decide_buildkite_cache() {
     echo "Not using Buildkite Cache: buildkite-agent cache needs agent v4.0.3 or later"
     return
   fi
+  if [ -z "${BUILDKITE_AGENT_NAME:-}" ]; then
+    echo "Not using Buildkite Cache: BUILDKITE_AGENT_NAME is not set"
+    return
+  fi
 
   checkout="$(cd "${BUILDKITE_BUILD_CHECKOUT_PATH:-$WORKING_DIRECTORY}" && pwd -P)"
   BUILDKITE_CACHE_ENABLED=true
-  BUILDKITE_CACHE_ROOT="$(dirname "$checkout")/.setup-go-buildkite-cache"
+  BUILDKITE_CACHE_ROOT="$(dirname "$checkout")/.setup-go-buildkite-cache/${BUILDKITE_AGENT_NAME//\//_}"
   mkdir -p "$BUILDKITE_CACHE_ROOT"
   echo "Using Buildkite Cache with the agent-private root ${BUILDKITE_CACHE_ROOT}"
 }
@@ -696,10 +700,31 @@ restore_buildkite_cache() {
   export SETUP_GO_VERSION="$GO_VERSION"
 
   echo "Restoring Go caches from Buildkite Cache"
-  (
-    cd "$BUILDKITE_CACHE_ROOT"
-    buildkite-agent cache restore --cache-config-file "$CACHE_CONFIG_FILE" "${name_args[@]}"
-  )
+  if ! (cd "$BUILDKITE_CACHE_ROOT" && buildkite-agent cache restore --cache-config-file "$CACHE_CONFIG_FILE" "${name_args[@]}"); then
+    # The agent fails a restore when it can't clean a target, even without
+    # --cache-fail-on-error, and may leave it partly extracted. Start the
+    # selected caches empty instead of failing the job.
+    echo "Buildkite Cache restore failed; starting the Go caches cold" >&2
+    empty_buildkite_cache_targets
+  fi
+}
+
+# Empties the directories of the selected caches. The module cache has
+# read-only directories, so make them writable first.
+empty_buildkite_cache_targets() {
+  local name
+  local dir
+
+  for name in "${CACHE_NAMES[@]}"; do
+    case "$name" in
+      setup_go_toolchain) dir="${BUILDKITE_CACHE_ROOT}/mise/installs/go" ;;
+      setup_go_modules) dir="${BUILDKITE_CACHE_ROOT}/go/pkg/mod" ;;
+      setup_go_build) dir="${BUILDKITE_CACHE_ROOT}/go/build" ;;
+    esac
+    chmod -R u+w "$dir" 2>/dev/null || true
+    rm -rf "$dir"
+    mkdir -p "$dir"
+  done
 }
 
 main() {

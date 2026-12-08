@@ -1152,3 +1152,20 @@ JOBS
   git -C "${checkout}" add main.go
   [ "$(src_hash)" != "${tracked}" ]
 }
+
+@test "puts a pinned mise first on the PATH even when Go comes from the PATH" {
+  write_go_on_path_mock
+  mkdir -p "${TEST_TMPDIR}/path-mise"
+  printf '#!/bin/sh\necho 2000.1.1 linux-x64\n' > "${TEST_TMPDIR}/path-mise/mise"
+  chmod +x "${TEST_TMPDIR}/path-mise/mise"
+  export PATH="${TEST_TMPDIR}/path-mise:${PATH}"
+  export GO_MOCK_VERSION="1.24.0"
+  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
+
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"Using Go 1.24.0 from the PATH"* ]]
+
+  run bash -c ". '${BUILDKITE_ENV_FILE}'; command -v mise"
+  [ "${output}" = "${MISE_DATA_DIR}/bin/mise" ]
+}

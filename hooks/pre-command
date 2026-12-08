@@ -932,6 +932,11 @@ main() {
   # mise sets GOBIN inside the Go install, which the toolchain cache saves, so
   # point go install back at setup-go's own bin dir (or the caller's GOBIN).
   export_value GOBIN "$GO_BIN_DIR"
+  # A pinned mise has to win over one already on the PATH in later commands
+  # too, including when Go came from the PATH and mise env didn't run.
+  if [ -n "$(plugin_cfg mise-version)" ]; then
+    export_value PATH "${MISE_BIN}:${PATH}"
+  fi
   export_value PATH "${GO_BIN_DIR}:${PATH}"
   go env -json GOVERSION GOROOT GOPATH GOMODCACHE GOCACHE GOBIN
 }

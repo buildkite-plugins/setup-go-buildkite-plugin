@@ -102,8 +102,8 @@ the `go.work` Go uses. In a git checkout they come from git's index, so they
 don't walk the tree and untracked files, such as generated code, don't count.
 
 Before saving the module cache, unless the restore was an exact hit, setup-go
-runs `go mod download` in `dir`, so the entry holds every module the build
-needs. If that fails, for example for private modules without credentials, it
+runs `go mod download` in `dir`, or in each module below `dir` when `dir`
+has no `go.mod` or `go.work`, so the entry holds every module the build needs. If that fails, for example for private modules without credentials, it
 skips the module save and says why.
 Repositories without a `go.mod` or `go.work` only cache the toolchain.
 

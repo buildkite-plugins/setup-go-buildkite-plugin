@@ -640,19 +640,30 @@ use_buildkite_cache_mise_dir() {
   grep -Fx "export SETUP_GO_BUILDKITE_CACHES=setup_go_toolchain" "${BUILDKITE_ENV_FILE}"
 }
 
-@test "buildkite-cache finds Go module files below dir" {
+@test "buildkite-cache finds Go module files below dir and downloads each module" {
   write_buildkite_agent_mock
+  use_buildkite_cache_mise_dir
   export BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE="true"
   export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
-  mkdir -p "${BUILDKITE_BUILD_CHECKOUT_PATH}/backend/svc"
-  printf 'module example.com/x\n\ngo 1.24.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/backend/svc/go.mod"
-  export BUILDKITE_PLUGIN_SETUP_GO_DIR="${BUILDKITE_BUILD_CHECKOUT_PATH}/backend"
+  backend="${BUILDKITE_BUILD_CHECKOUT_PATH}/backend"
+  mkdir -p "${backend}/svc" "${backend}/tools/cli" "${backend}/node_modules/dep"
+  printf 'module example.com/x\n\ngo 1.24.0\n' > "${backend}/svc/go.mod"
+  printf 'module example.com/cli\n\ngo 1.24.0\n' > "${backend}/tools/cli/go.mod"
+  printf 'module example.com/dep\n\ngo 1.24.0\n' > "${backend}/node_modules/dep/go.mod"
+  export BUILDKITE_PLUGIN_SETUP_GO_DIR="${backend}"
 
   run bash hooks/pre-command
 
   [ "${status}" -eq 0 ]
   grep -F "cache restore" "${MISE_MOCK_LOG}" | grep -E -- "--name setup_go_modules --name setup_go_build$"
-  grep -Fx "export SETUP_GO_DIR=${BUILDKITE_BUILD_CHECKOUT_PATH}/backend" "${BUILDKITE_ENV_FILE}"
+  grep -Fx "export SETUP_GO_DIR=${backend}" "${BUILDKITE_ENV_FILE}"
+
+  # dir isn't a module itself, so go mod download runs in each module below it.
+  run bash -c ". '${BUILDKITE_ENV_FILE}'; BUILDKITE_COMMAND_EXIT_STATUS=0 bash hooks/post-command"
+  [ "${status}" -eq 0 ]
+  [ "$(grep -F "go mod download" "${MISE_MOCK_LOG}" | sed 's/.*pwd=//')" = "${backend}/svc
+${backend}/tools/cli" ]
+  grep -F "cache save" "${MISE_MOCK_LOG}" | grep -F -- "--name setup_go_modules"
 }
 
 @test "buildkite-cache leaves directories set from the environment alone" {

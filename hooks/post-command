@@ -18,12 +18,37 @@ modules_marker="${SETUP_GO_BUILDKITE_CACHE_DIR:?}/go/pkg/mod/.setup-go-buildkite
 
 echo "~~~ :golang: Save Go caches to Buildkite Cache"
 
+# Lists the directories to run go mod download in: dir itself when it has a
+# go.mod or go.work, otherwise each module below it, which the module key also
+# covers. A go.work in a parent still applies in either.
+module_download_dirs() {
+  local found
+
+  if [ ! -f go.mod ] && [ ! -f go.work ]; then
+    found="$(find . \( -name node_modules -o -name .git \) -prune -o -name go.mod -type f -print | LC_ALL=C sort)"
+    if [ -n "$found" ]; then
+      printf '%s\n' "$found" | sed 's|/go.mod$||'
+      return
+    fi
+  fi
+  echo .
+}
+
+download_go_modules() {
+  local module_dir
+
+  cd "${SETUP_GO_DIR:?}" || return 1
+  module_download_dirs | while IFS= read -r module_dir; do
+    (cd "$module_dir" && GIT_TERMINAL_PROMPT=0 go mod download) || exit 1
+  done
+}
+
 # A saved entry is never replaced, so unless the restore was an exact hit,
 # fetch every module the build needs first; the command may have used only
 # some of them. If that fails, for example for private modules without
 # credentials, don't save a partial module cache.
 if [[ " $caches " == *" setup_go_modules "* ]] && [ "${SETUP_GO_MODULES_COMPLETE:-}" != "true" ]; then
-  if (cd "${SETUP_GO_DIR:?}" && GIT_TERMINAL_PROMPT=0 go mod download); then
+  if (download_go_modules); then
     printf '%s %s' "${SETUP_GO_VERSION:?}" "${SETUP_GO_MOD_HASH:?}" > "$modules_marker"
   else
     echo "Not saving the Go module cache: go mod download failed in ${SETUP_GO_DIR}, so it may be incomplete" >&2

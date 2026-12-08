@@ -44,6 +44,9 @@ setup() {
   unset BUILDKITE_PLUGIN__VERSION_FILE
   unset BUILDKITE_COMPUTE_TYPE
   unset BUILDKITE_PLUGINS
+  unset BUILDKITE_STEP_KEY
+  unset BUILDKITE_LABEL
+  unset SETUP_GO_STEP
   unset GOBIN
   unset GOCACHE
   unset GOLANGCI_LINT_CACHE
@@ -828,7 +831,7 @@ MOCK
   run bash hooks/pre-command
 
   [ "${status}" -eq 0 ]
-  [[ "${output}" == *"Not caching the Go toolchain in Buildkite Cache: MISE_DATA_DIR is set"* ]]
+  [[ "${output}" == *"Not caching the Go toolchain in Buildkite Cache: mise's data dir ${MISE_DATA_DIR} comes from MISE_DATA_DIR"* ]]
   grep -F "install pwd=${BUILDKITE_BUILD_CHECKOUT_PATH} install go@1.24.0" "${MISE_MOCK_LOG}"
   [ ! -L "${MISE_DATA_DIR}/installs/go" ]
   [ -x "${MISE_DATA_DIR}/installs/go/1.24.0/bin/go" ]
@@ -883,4 +886,50 @@ MOCK
   [ "${status}" -eq 0 ]
   grep -F "install pwd=${BUILDKITE_BUILD_CHECKOUT_PATH} install go@1.24.3" "${MISE_MOCK_LOG}"
   grep -F "cache restore" "${MISE_MOCK_LOG}" | grep -F -- "--name setup_go_toolchain --name setup_go_modules --name setup_go_build"
+}
+
+@test "honors an explicit mise-version over a mise on the PATH" {
+  write_buildkite_agent_mock
+  mkdir -p "${TEST_TMPDIR}/path-mise"
+  cat > "${TEST_TMPDIR}/path-mise/mise" <<'MOCK'
+#!/usr/bin/env bash
+echo "path mise ran: $*" >> "${MISE_MOCK_LOG:?}"
+exit 1
+MOCK
+  chmod +x "${TEST_TMPDIR}/path-mise/mise"
+  export PATH="${TEST_TMPDIR}/path-mise:${PATH}"
+  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"Using mise 1.0.0 in ${MISE_DATA_DIR}/bin: mise-version is set"* ]]
+  grep -F "install pwd=${BUILDKITE_BUILD_CHECKOUT_PATH} install go@1.24.0" "${MISE_MOCK_LOG}"
+  run ! grep -F "path mise ran" "${MISE_MOCK_LOG}"
+}
+
+@test "buildkite-cache keys the build cache by step key, or a stable hash of the label" {
+  write_buildkite_agent_mock
+  use_buildkite_cache_mise_dir
+  export BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE="true"
+  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
+  printf 'module example.com/x\n\ngo 1.24.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/go.mod"
+
+  export BUILDKITE_STEP_KEY="test"
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+  grep -Fx "export SETUP_GO_STEP=test" "${BUILDKITE_ENV_FILE}"
+
+  unset BUILDKITE_STEP_KEY
+  for label in ":golang: Test" ":golang: Test" ":golang: Lint"; do
+    export BUILDKITE_STEP_ID="$RANDOM"
+    export BUILDKITE_LABEL="${label}"
+    : > "${BUILDKITE_ENV_FILE}"
+    run bash hooks/pre-command
+    [ "${status}" -eq 0 ]
+    grep -E "^export SETUP_GO_STEP=label-[0-9]+$" "${BUILDKITE_ENV_FILE}" >> "${TEST_TMPDIR}/steps"
+  done
+  # The same label gives the same value across builds; another label differs.
+  [ "$(sed -n 1p "${TEST_TMPDIR}/steps")" = "$(sed -n 2p "${TEST_TMPDIR}/steps")" ]
+  [ "$(sed -n 1p "${TEST_TMPDIR}/steps")" != "$(sed -n 3p "${TEST_TMPDIR}/steps")" ]
 }

@@ -19,7 +19,7 @@ This plugin is intentionally opinionated:
 steps:
   - label: ":golang: Test"
     plugins:
-      - setup-go#v0.1.1:
+      - setup-go#v0.2.0:
           version: 1.27.3
     command: go test ./...
 ```
@@ -30,7 +30,7 @@ steps:
 steps:
   - label: ":golang: Test"
     plugins:
-      - setup-go#v0.1.1: ~
+      - setup-go#v0.2.0: ~
     command: go test ./...
 ```
 
@@ -50,7 +50,7 @@ For `go.mod` and `go.work`, `toolchain go1.x.y` wins over `go 1.x`, while `toolc
 steps:
   - label: ":golang: Test backend"
     plugins:
-      - setup-go#v0.1.1:
+      - setup-go#v0.2.0:
           dir: backend
     command: go test ./...
 ```
@@ -65,7 +65,7 @@ default. Elsewhere, turn it on with `buildkite-cache: true`:
 steps:
   - label: ":golang: Test"
     plugins:
-      - setup-go#v0.1.1:
+      - setup-go#v0.2.0:
           buildkite-cache: true
     command: go test ./...
 ```
@@ -80,11 +80,16 @@ command exits 0. The caches are defined in
   directory (no `MISE_DATA_DIR` in the environment) and has to install Go.
 - Modules: `GOMODCACHE`, keyed by every `go.mod` below `dir` and any `go.work`
   files.
-- Build: `GOCACHE`, keyed by the module files, every `.go` file below `dir`,
-  and the step's key (or ID, for steps without a key).
+- Build: `GOCACHE`, keyed by the pipeline, the step's `key` (or a hash of its
+  label, for steps without one), the module files, and every `.go` file below
+  `dir`.
 
-The module and build caches fall back to the newest entry for the same Go
-version, OS, and architecture, so a dependency or source change starts warm.
+The module cache falls back to the newest entry for the same Go version, OS,
+and architecture, and the build cache to the newest entry for the same
+pipeline and step too, so a dependency or source change starts warm. Give your
+Go steps a `key:`, so renaming a step doesn't start its build cache cold.
+Saved entries can't be replaced, so every successful job whose `.go` files
+changed saves a new build cache entry.
 Repositories without a `go.mod` or `go.work` only cache the toolchain.
 
 A restore deletes each target directory before extracting, so with Buildkite
@@ -98,14 +103,15 @@ continues without them. Directories set with `MISE_DATA_DIR`, `GOCACHE`,
 `GOMODCACHE`, or `GOPATH` may be shared with other jobs, so the plugin leaves
 them alone and doesn't cache them. Buildkite hosted images preset
 `MISE_DATA_DIR=/mise`, so there setup-go caches modules and builds but not the
-toolchain. Setting `cache-root` turns Buildkite Cache off. It needs Buildkite agent v4.0.3 or
-later; older agents skip it.
+toolchain. Setting `cache-root` turns Buildkite Cache off. It needs Buildkite
+agent v4.0.3 or later; older agents skip it.
 
 ### Go and mise already on the PATH
 
 setup-go always uses mise to find the Go version from the repository's config.
-If `mise` is on the PATH, setup-go uses it and ignores `mise-version`; otherwise
-it installs mise. If the `go` on the PATH reports the requested version, for
+If `mise-version` is set, setup-go installs that mise. Otherwise it uses the
+first `mise` on the PATH, such as the one Buildkite hosted images ship, and
+installs the latest mise only when there's none. If the `go` on the PATH reports the requested version, for
 example from the image or an earlier plugin, setup-go uses it without
 installing or caching a toolchain, and leaves PATH to mise, so per-folder Go
 versions in your mise config apply as usual. Otherwise it installs Go with
@@ -121,19 +127,19 @@ it before setup-go and list Go in your `mise.toml` or `.tool-versions`:
 ```yaml
 steps:
   - label: ":golang: Test"
+    key: test
     plugins:
       - mise#v1.1.6: ~
-      - setup-go#v0.1.1: ~
+      - setup-go#v0.2.0: ~
     command: go test ./...
 ```
 
-The mise plugin then installs Go, and caches it with its `cache: true` option
-from
-[mise-buildkite-plugin#35](https://github.com/buildkite-plugins/mise-buildkite-plugin/pull/35).
-setup-go finds that Go on the PATH and only caches modules and builds. If Go
-isn't in your mise config, setup-go installs it with the mise plugin's mise but
-doesn't cache it, and the mise plugin won't either, since it only keeps the
-tools its config lists.
+The mise plugin then installs Go, and setup-go finds that Go on the PATH and
+only caches modules and builds. setup-go uses the first `mise` on the PATH,
+which may be the image's rather than the mise plugin's. Caching tools,
+including Go, is the mise plugin's job; its released versions don't cache them
+yet. If Go isn't in your mise config, setup-go installs it with mise but
+doesn't cache it.
 
 ### Cache safety
 
@@ -141,16 +147,25 @@ Saved entries contain executables that later jobs run, so use a cache registry
 policy that stops untrusted builds, such as pull requests from forks, from
 saving entries that trusted builds restore.
 
+## Upgrading to v0.2.0
+
+- setup-go no longer uses the Buildkite hosted agent cache volume
+  (`/cache/bkcache`). On hosted agents it uses Buildkite Cache by default
+  instead, so you can drop a `cache:` volume that only setup-go used.
+- `buildkite-cache` needs v0.2.0. Earlier versions ignore it.
+- Without `mise-version`, setup-go uses the `mise` already on the PATH instead
+  of installing the latest.
+
 ## Configuration
 
 - `version`: Go version to install, for example `1.27.3`. Highest precedence.
 - `version-file`: file containing the Go version. Relative paths are resolved from `dir`.
 - `dir`: directory used for version discovery. Defaults to the checkout directory.
-- `mise-version` (default: `latest`): mise version to install. Ignored when `mise` is already on the PATH.
+- `mise-version`: mise version to install, such as `2026.12.5` or `latest`. When unset, setup-go uses the `mise` on the PATH, or installs the latest when there's none.
 - `buildkite-cache` (default: `true` on Buildkite hosted agents, `false` elsewhere): restore and save the Go toolchain and caches with Buildkite Cache. See [Buildkite Cache](#buildkite-cache).
 - `cache-root`: root directory for `GOCACHE`, `GOMODCACHE`, `GOPATH`, and `GOLANGCI_LINT_CACHE`. When set, `MISE_DATA_DIR` is colocated under `<cache-root>/mise`.
 
-The default follows the latest mise release and replaces a cached installation
+When setup-go installs mise without a pin, it follows the latest mise release and replaces a cached installation
 when its reported version differs. Mise `2026.10.17` includes the eMudhra TLS
 remediation; if you pin `mise-version`, select that release or a later patched
 release. Bootstrap downloads use the host's `curl` and CA trust; this plugin does

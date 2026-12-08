@@ -38,18 +38,21 @@ caches:
       - go/pkg/mod
 
   # Saved entries are immutable, so the key includes the Go sources; otherwise
-  # GOCACHE would stay at its first save. The step part keeps steps that build
-  # different things, such as tests and lint, from sharing one entry. It comes
-  # after fallback_limit so steps without a key, whose step ID changes every
-  # build, still fall back.
+  # GOCACHE would stay at its first save. That means every successful job that
+  # changed .go files saves a new entry. The pipeline and step parts come
+  # before fallback_limit, so a restore only falls back to this pipeline's and
+  # this step's newest entry. pre-command sets SETUP_GO_STEP to the step key,
+  # or a hash of the label for steps without one, since the step ID changes
+  # every build.
   - name: setup_go_build
     cache_key:
-      - setup_go_build_v1
+      - setup_go_build_v2
       - env: SETUP_GO_VERSION
       - agent: os
       - agent: arch
+      - agent: pipeline
+      - env: SETUP_GO_STEP
         fallback_limit: true
-      - agent: step
       - checksum: ["src/**/go.mod", "src/go.work*", "src/**/*.go"]
     target_paths:
       - go/build

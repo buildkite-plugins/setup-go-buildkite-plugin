@@ -631,7 +631,7 @@ select_toolchain_cache() {
   fi
 
   if [ "$MISE_DIR" != "${BUILDKITE_CACHE_ROOT}/mise" ]; then
-    echo "Not caching the Go toolchain in Buildkite Cache: MISE_DATA_DIR is set"
+    echo "Not caching the Go toolchain in Buildkite Cache: mise's data dir ${MISE_DIR} comes from MISE_DATA_DIR, not setup-go's cache root"
     return
   fi
 
@@ -670,6 +670,16 @@ select_buildkite_caches() {
   fi
 }
 
+# Identifies the step in the build cache key. The step ID changes every build,
+# so steps without a key use a hash of their label.
+build_cache_step_id() {
+  if [ -n "${BUILDKITE_STEP_KEY:-}" ]; then
+    printf '%s' "$BUILDKITE_STEP_KEY"
+  else
+    printf 'label-%s' "$(printf '%s' "${BUILDKITE_LABEL:-}" | cksum | cut -d' ' -f1)"
+  fi
+}
+
 # Restores the selected caches before Go is installed or used. The cache
 # commands run from the agent-private root, where `src` links to the working
 # directory for the checksum patterns in buildkite-cache.yml. The post-command
@@ -684,6 +694,7 @@ restore_buildkite_cache() {
 
   ln -sfn "$(cd "$WORKING_DIRECTORY" && pwd -P)" "${BUILDKITE_CACHE_ROOT}/src"
   export SETUP_GO_VERSION="$GO_VERSION"
+  export SETUP_GO_STEP
 
   echo "Restoring Go caches from Buildkite Cache"
   if ! (cd "$BUILDKITE_CACHE_ROOT" && buildkite-agent cache restore --cache-config-file "$CACHE_CONFIG_FILE" "${name_args[@]}"); then
@@ -740,12 +751,18 @@ main() {
   ensure_cache_dirs
 
   # mise resolves the Go version from the repository's config, so the plugin
-  # always needs one. Reuse a mise on the PATH, such as the mise plugin's.
-  if command -v mise >/dev/null 2>&1; then
+  # always needs one. An explicit mise-version wins; otherwise reuse a mise on
+  # the PATH, such as the image's or the mise plugin's.
+  if [ -z "$(plugin_cfg mise-version)" ] && command -v mise >/dev/null 2>&1; then
     MISE_BINARY="$(command -v mise)"
     MISE_BIN="$(dirname "$MISE_BINARY")"
-    echo "Using mise from the PATH: ${MISE_BINARY}"
+    echo "Using mise from the PATH: ${MISE_BINARY} (mise-version isn't set)"
   else
+    if [ -n "$(plugin_cfg mise-version)" ]; then
+      echo "Using mise $(plugin_cfg mise-version) in ${MISE_BIN}: mise-version is set"
+    else
+      echo "Using the latest mise in ${MISE_BIN}: no mise on the PATH"
+    fi
     requested_mise_version_raw="$(plugin_cfg_default mise-version latest)"
     if [ "$requested_mise_version_raw" = "latest" ]; then
       mise_version="$(latest_mise_version)"
@@ -774,6 +791,7 @@ main() {
   fi
 
   select_toolchain_cache
+  SETUP_GO_STEP="$(build_cache_step_id)"
   if [ "${#CACHE_NAMES[@]}" -gt 0 ]; then
     restore_buildkite_cache
   fi
@@ -792,6 +810,7 @@ main() {
   export_value GOLANGCI_LINT_CACHE "$GOLANGCI_LINT_CACHE_DIR"
   if [ "${#CACHE_NAMES[@]}" -gt 0 ]; then
     export_value SETUP_GO_VERSION "$GO_VERSION"
+    export_value SETUP_GO_STEP "$SETUP_GO_STEP"
     export_value SETUP_GO_BUILDKITE_CACHE_DIR "$BUILDKITE_CACHE_ROOT"
     export_value SETUP_GO_BUILDKITE_CACHES "${CACHE_NAMES[*]}"
   fi

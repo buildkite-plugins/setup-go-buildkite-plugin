@@ -76,7 +76,8 @@ command exits 0. The caches are defined in
 [`buildkite-cache.yml`](buildkite-cache.yml):
 
 - Toolchain: mise's `installs/go` directory, keyed by the Go version, OS, and
-  architecture.
+  architecture. It's skipped when that Go version is already installed, for
+  example on the image or by the mise plugin.
 - Modules: `GOMODCACHE`, keyed by every `go.mod` below `dir` and any `go.work`
   files.
 - Build: `GOCACHE`, keyed by the module files, every `.go` file below `dir`,
@@ -95,8 +96,34 @@ with other jobs, so the plugin leaves them alone and doesn't cache them. The
 exception is `MISE_DATA_DIR` on Buildkite hosted agents, whose images preset it
 to `/mise`: each hosted job has its own instance, so the plugin links
 `$MISE_DATA_DIR/installs/go` into `.setup-go-buildkite-cache` and caches the
-toolchain there. Setting `cache-root` turns Buildkite Cache off. It needs Buildkite agent v4.0.3 or
+toolchain there, unless other Go versions are already installed in it. Setting
+`cache-root` turns Buildkite Cache off. It needs Buildkite agent v4.0.3 or
 later; older agents skip it.
+
+### With the mise plugin
+
+On its own, setup-go installs mise and caches the Go toolchain itself, as in the
+examples above. If your step already uses the
+[mise plugin](https://github.com/buildkite-plugins/mise-buildkite-plugin), list
+it before setup-go:
+
+```yaml
+steps:
+  - label: ":golang: Test"
+    plugins:
+      - mise#v1.1.6: ~
+      - setup-go#v0.1.1: ~
+    command: go test ./...
+```
+
+setup-go then reuses the mise the mise plugin installed (ignoring
+`mise-version`), and leaves toolchains to it: it doesn't cache the Go toolchain,
+only the module and build caches. To have the mise plugin cache Go (with its
+`cache: true` option from
+[mise-buildkite-plugin#35](https://github.com/buildkite-plugins/mise-buildkite-plugin/pull/35)),
+list Go in your `mise.toml` or `.tool-versions`, so the mise plugin installs it.
+
+### Cache safety
 
 Saved entries contain executables that later jobs run, so use a cache registry
 policy that stops untrusted builds, such as pull requests from forks, from
@@ -122,7 +149,7 @@ With `buildkite-cache: false` on Buildkite hosted agents, the plugin uses `/cach
 - `version`: Go version to install, for example `1.27.3`. Highest precedence.
 - `version-file`: file containing the Go version. Relative paths are resolved from `dir`.
 - `dir`: directory used for version discovery. Defaults to the checkout directory.
-- `mise-version` (default: `latest`): mise version to install.
+- `mise-version` (default: `latest`): mise version to install. Ignored when the mise plugin ran first.
 - `buildkite-cache` (default: `true` on Buildkite hosted agents, `false` elsewhere): restore and save the Go toolchain and caches with Buildkite Cache. See [Buildkite Cache](#buildkite-cache).
 - `cache-root`: root directory for `GOCACHE`, `GOMODCACHE`, `GOPATH`, and `GOLANGCI_LINT_CACHE`. When set, `MISE_DATA_DIR` is colocated under `<cache-root>/mise`.
 

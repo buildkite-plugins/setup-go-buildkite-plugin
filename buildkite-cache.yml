@@ -14,6 +14,8 @@ caches:
   # The whole installs/go directory, because a partial version such as 1.24 is
   # only a symlink to the patch release mise installed. On hosted agents, where
   # the image presets MISE_DATA_DIR, pre-command links its installs/go here.
+  # pre-command skips it when the Go version is already installed or the mise
+  # plugin ran first.
   - name: setup_go_toolchain
     cache_key:
       - setup_go_toolchain_v1

@@ -801,22 +801,15 @@ use_buildkite_cache_mise_dir() {
   grep -Fx "export SETUP_GO_BUILDKITE_CACHES=setup_go_toolchain\\ setup_go_modules\\ setup_go_build" "${BUILDKITE_ENV_FILE}"
 }
 
-# A go on the PATH, like a mise shim, that reports GO_MOCK_VERSION and a GOROOT
-# under TEST_TMPDIR/path-goroot, but only with GOTOOLCHAIN=local, so the hook
-# can't be switched to another toolchain while checking it.
+# A go on the PATH that reports GO_MOCK_VERSION, but only with GOTOOLCHAIN=local,
+# so the hook can't be switched to another toolchain while checking it.
 write_go_on_path_mock() {
-  mkdir -p "${TEST_TMPDIR}/path-goroot/bin"
-  printf '#!/bin/sh\n' > "${TEST_TMPDIR}/path-goroot/bin/go"
-  chmod +x "${TEST_TMPDIR}/path-goroot/bin/go"
   cat > "${TEST_TMPDIR}/mock-bin/go" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
 if [ "${1:-}" = "env" ] && [ "${2:-}" = "GOVERSION" ]; then
   [ "${GOTOOLCHAIN:-}" = "local" ] || { echo "go1.99.0"; exit 0; }
   echo "go${GO_MOCK_VERSION:?}"
-elif [ "${1:-}" = "env" ] && [ "${2:-}" = "GOROOT" ]; then
-  [ "${GOTOOLCHAIN:-}" = "local" ] || { echo "/wrong"; exit 0; }
-  echo "${TEST_TMPDIR:?}/path-goroot"
 elif [ "${1:-}" = "env" ] && [ "${2:-}" = "-json" ]; then
   echo "{\"GOVERSION\": \"go${GO_MOCK_VERSION:?}\"}"
 else
@@ -870,12 +863,10 @@ MOCK
   run bash hooks/pre-command
 
   [ "${status}" -eq 0 ]
-  [[ "${output}" == *"Using Go 1.24 from the PATH: ${TEST_TMPDIR}/mock-bin/go (GOROOT ${TEST_TMPDIR}/path-goroot)"* ]]
+  [[ "${output}" == *"Using Go 1.24 from the PATH: ${TEST_TMPDIR}/mock-bin/go"* ]]
   run ! grep -E "^(install|env) " "${MISE_MOCK_LOG}"
   grep -F "cache restore" "${MISE_MOCK_LOG}" | grep -E -- "--cache-config-file [^ ]+ --name setup_go_modules --name setup_go_build$"
-  # Pins the checked toolchain ahead of a directory-sensitive shim.
-  grep -Fx "export GOROOT=${TEST_TMPDIR}/path-goroot" "${BUILDKITE_ENV_FILE}"
-  grep -E "^export PATH=${TEST_TMPDIR}/path-goroot/bin:" "${BUILDKITE_ENV_FILE}"
+  run ! grep -F "GOROOT" "${BUILDKITE_ENV_FILE}"
 }
 
 @test "installs Go with mise when the go on the PATH is another version" {

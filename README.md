@@ -107,9 +107,9 @@ setup-go always uses mise to find the Go version from the repository's config.
 If `mise` is on the PATH, setup-go uses it and ignores `mise-version`; otherwise
 it installs mise. If the `go` on the PATH reports the requested version, for
 example from the image or an earlier plugin, setup-go uses it without
-installing or caching a toolchain, and puts that toolchain's `GOROOT/bin` first
-on the PATH so a mise shim can't pick another version in a subdirectory.
-Otherwise it installs Go with mise.
+installing or caching a toolchain, and leaves PATH to mise, so per-folder Go
+versions in your mise config apply as usual. Otherwise it installs Go with
+mise.
 
 ### With the mise plugin
 

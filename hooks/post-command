@@ -20,5 +20,9 @@ for name in $caches; do
 done
 
 echo "~~~ :golang: Save Go caches to Buildkite Cache"
-cd "${SETUP_GO_BUILDKITE_CACHE_DIR:?}"
-buildkite-agent cache save --cache-config-file "$config_file" "${name_args[@]}"
+# The agent keeps a hook's working directory for later hooks and artifact
+# uploads, so change it only in a subshell.
+(
+  cd "${SETUP_GO_BUILDKITE_CACHE_DIR:?}"
+  buildkite-agent cache save --cache-config-file "$config_file" "${name_args[@]}"
+)

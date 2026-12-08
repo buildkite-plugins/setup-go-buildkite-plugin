@@ -554,7 +554,8 @@ write_buildkite_agent_mock() {
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "${1:-}" = "cache" ] && [ "${3:-}" = "--help" ]; then
+if [ "${1:-}" = "--version" ]; then
+  echo "buildkite-agent version ${BUILDKITE_AGENT_MOCK_VERSION:-4.17.0}, build 1234"
   exit 0
 fi
 
@@ -695,5 +696,19 @@ use_private_mise_dir() {
 
   [ "${status}" -eq 0 ]
   grep -F "Using cache root: ${HOME}/.cache/setup-go-buildkite-plugin (HOME fallback)" <<< "${output}"
+  run ! grep -F "buildkite-agent" "${MISE_MOCK_LOG}"
+}
+
+@test "buildkite-cache is skipped on agents older than v4.0.3" {
+  write_buildkite_agent_mock
+  export BUILDKITE_AGENT_MOCK_VERSION="3.119.0"
+  export BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE="true"
+  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
+  printf 'module example.com/x\n\ngo 1.24.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/go.mod"
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"buildkite-agent cache needs agent v4.0.3 or later"* ]]
   run ! grep -F "buildkite-agent" "${MISE_MOCK_LOG}"
 }

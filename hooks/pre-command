@@ -591,6 +591,16 @@ buildkite_cache_requested() {
   esac
 }
 
+# Agents from v3.119.0 have a `cache` command, but with other flags and config,
+# so check the version rather than the command.
+agent_supports_buildkite_cache() {
+  local version
+
+  command -v buildkite-agent >/dev/null 2>&1 || return 1
+  version="$(buildkite-agent --version 2>/dev/null | sed -nE 's/.*version ([0-9]+)\.([0-9]+)\.([0-9]+).*/\1 \2 \3/p')"
+  [ -n "$version" ] && awk '{ exit !($1 > 4 || ($1 == 4 && ($2 > 0 || $3 >= 3))) }' <<< "$version"
+}
+
 # A restore deletes each target before extracting, so Buildkite Cache only
 # manages directories in a job-private root beside the checkout. Buildkite's
 # build path is per agent and an agent runs one job at a time, so no other job
@@ -608,7 +618,7 @@ resolve_private_cache_root() {
     return
   fi
 
-  if ! command -v buildkite-agent >/dev/null 2>&1 || ! buildkite-agent cache restore --help >/dev/null 2>&1; then
+  if ! agent_supports_buildkite_cache; then
     echo "Skipping Buildkite Cache: buildkite-agent cache needs agent v4.0.3 or later" >&2
     return
   fi

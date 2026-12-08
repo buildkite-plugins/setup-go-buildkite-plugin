@@ -14,12 +14,32 @@ if [ "${BUILDKITE_COMMAND_EXIT_STATUS:-}" != "0" ]; then
 fi
 
 config_file="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/buildkite-cache.yml"
+modules_marker="${SETUP_GO_BUILDKITE_CACHE_DIR:?}/go/pkg/mod/.setup-go-buildkite-cache-key"
+
+echo "~~~ :golang: Save Go caches to Buildkite Cache"
+
+# A saved entry is never replaced, so unless the restore was an exact hit,
+# fetch every module the build needs first; the command may have used only
+# some of them. If that fails, for example for private modules without
+# credentials, don't save a partial module cache.
+if [[ " $caches " == *" setup_go_modules "* ]] && [ "${SETUP_GO_MODULES_COMPLETE:-}" != "true" ]; then
+  if (cd "${SETUP_GO_DIR:?}" && GIT_TERMINAL_PROMPT=0 go mod download); then
+    printf '%s %s' "${SETUP_GO_VERSION:?}" "${SETUP_GO_MOD_HASH:?}" > "$modules_marker"
+  else
+    echo "Not saving the Go module cache: go mod download failed in ${SETUP_GO_DIR}, so it may be incomplete" >&2
+    caches=" $caches "
+    caches="${caches/ setup_go_modules / }"
+  fi
+fi
+
 name_args=()
 for name in $caches; do
   name_args+=(--name "$name")
 done
+if [ "${#name_args[@]}" -eq 0 ]; then
+  exit 0
+fi
 
-echo "~~~ :golang: Save Go caches to Buildkite Cache"
 # The agent keeps a hook's working directory for later hooks and artifact
 # uploads, so change it only in a subshell.
 (

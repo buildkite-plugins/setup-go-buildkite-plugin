@@ -93,6 +93,39 @@ resolve_working_directory() {
     echo "dir does not exist: $WORKING_DIRECTORY" >&2
     exit 1
   fi
+
+  # mise reports absolute config paths, so a relative dir never matched them.
+  WORKING_DIRECTORY="$(cd "$WORKING_DIRECTORY" && pwd)"
+}
+
+# Finds the go.work Go uses for dir: GOWORK when set (off disables it),
+# otherwise the nearest go.work in dir or a parent, up to the checkout.
+resolve_go_work() {
+  local checkout
+  local search
+
+  GO_WORK_FILE=""
+  case "${GOWORK:-}" in
+    off) return ;;
+    "") ;;
+    *)
+      GO_WORK_FILE="$GOWORK"
+      return
+      ;;
+  esac
+
+  checkout="$(cd "${BUILDKITE_BUILD_CHECKOUT_PATH:-$WORKING_DIRECTORY}" && pwd)"
+  search="$WORKING_DIRECTORY"
+  while :; do
+    if [ -f "${search}/go.work" ]; then
+      GO_WORK_FILE="${search}/go.work"
+      return
+    fi
+    if [ "$search" = "$checkout" ] || [ "$search" = "/" ]; then
+      return
+    fi
+    search="$(dirname "$search")"
+  done
 }
 
 # Buildkite Cache is on by default on hosted agents and opt-in elsewhere.
@@ -582,8 +615,8 @@ resolve_go_version() {
     return
   fi
 
-  for candidate in "$WORKING_DIRECTORY/go.work" "$WORKING_DIRECTORY/go.mod"; do
-    if [ ! -f "$candidate" ]; then
+  for candidate in "$GO_WORK_FILE" "$WORKING_DIRECTORY/go.mod"; do
+    if [ -z "$candidate" ] || [ ! -f "$candidate" ]; then
       continue
     fi
 
@@ -605,7 +638,8 @@ ensure_cache_dirs() {
 }
 
 has_go_module_files() {
-  [ -n "$(find "$WORKING_DIRECTORY" \( -name go.mod -o -name 'go.work*' \) -type f -print -quit 2>/dev/null)" ]
+  [ -n "$GO_WORK_FILE" ] || [ -f "${WORKING_DIRECTORY}/go.mod" ] ||
+    [ -n "$(find "$WORKING_DIRECTORY" \( -name node_modules -o -name .git \) -prune -o -name go.mod -type f -print 2>/dev/null | head -n 1)" ]
 }
 
 # Reports whether the go on the PATH is the requested version, so neither
@@ -673,12 +707,71 @@ select_buildkite_caches() {
 
 # Identifies the step in the build cache key. The step ID changes every build,
 # so steps without a key use a hash of their label.
-build_cache_step_id() {
-  if [ -n "${BUILDKITE_STEP_KEY:-}" ]; then
-    printf '%s' "$BUILDKITE_STEP_KEY"
+short_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | cut -c1-16
   else
-    printf 'label-%s' "$(printf '%s' "${BUILDKITE_LABEL:-}" | cksum | cut -d' ' -f1)"
+    shasum -a 256 | cut -c1-16
   fi
+}
+
+# Identifies the step in the build cache key: a hash of the step key, the
+# label (which Buildkite fills in per matrix job), and dir relative to the
+# checkout. The step ID changes every build, so it isn't used.
+build_cache_step_id() {
+  local checkout
+  local dir
+
+  checkout="$(cd "${BUILDKITE_BUILD_CHECKOUT_PATH:-$WORKING_DIRECTORY}" && pwd -P)"
+  dir="$(cd "$WORKING_DIRECTORY" && pwd -P)"
+  case "$dir" in
+    "$checkout") dir="." ;;
+    "$checkout"/*) dir="${dir#"$checkout"/}" ;;
+  esac
+  printf 'step-%s' "$(printf '%s\n%s\n%s\n' "${BUILDKITE_STEP_KEY:-}" "${BUILDKITE_LABEL:-}" "$dir" | short_sha256)"
+}
+
+# Lists "<path> <hash>" for the Go module files, and with "src" also the .go
+# files, below root. In a git checkout it uses the index's blob hashes, so it
+# doesn't walk the tree and ignores untracked files. Elsewhere it hashes the
+# files it finds, skipping node_modules and .git.
+list_go_source_files() {
+  local root="$1"
+  local what="$2"
+  local -a specs=(':(glob)**/go.mod' ':(glob)go.work' ':(glob)go.work.sum')
+  local -a names=(-name go.mod -o -name go.work -o -name go.work.sum)
+
+  if [ "$what" = src ]; then
+    specs+=(':(glob)**/*.go')
+    names+=(-o -name '*.go')
+  fi
+
+  if git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    git -C "$root" ls-files -s -- "${specs[@]}" | awk -F '\t' '{ split($1, meta, " "); print $2, meta[2] }'
+    return
+  fi
+
+  (
+    cd "$root"
+    find . \( -name node_modules -o -name .git \) -prune -o -type f \( "${names[@]}" \) -print |
+      LC_ALL=C sort |
+      while IFS= read -r file; do
+        printf '%s %s\n' "${file#./}" "$(short_sha256 < "$file")"
+      done
+  )
+}
+
+# Sets the env values buildkite-cache.yml keys the module and build caches on.
+# The files come from the go.work's directory when Go uses one, else from dir.
+compute_cache_key_hashes() {
+  local root="$WORKING_DIRECTORY"
+
+  if [ -n "$GO_WORK_FILE" ]; then
+    root="$(dirname "$GO_WORK_FILE")"
+  fi
+  SETUP_GO_MOD_HASH="$(list_go_source_files "$root" mod | short_sha256)"
+  SETUP_GO_SRC_HASH="$(list_go_source_files "$root" src | short_sha256)"
+  SETUP_GO_STEP="$(build_cache_step_id)"
 }
 
 # Restores the selected caches before Go is installed or used. The cache
@@ -693,9 +786,7 @@ restore_buildkite_cache() {
     name_args+=(--name "$name")
   done
 
-  ln -sfn "$(cd "$WORKING_DIRECTORY" && pwd -P)" "${BUILDKITE_CACHE_ROOT}/src"
-  export SETUP_GO_VERSION="$GO_VERSION"
-  export SETUP_GO_STEP
+  export SETUP_GO_VERSION="$GO_VERSION" SETUP_GO_STEP SETUP_GO_MOD_HASH SETUP_GO_SRC_HASH
 
   echo "Restoring Go caches from Buildkite Cache"
   if ! (cd "$BUILDKITE_CACHE_ROOT" && buildkite-agent cache restore --cache-config-file "$CACHE_CONFIG_FILE" "${name_args[@]}"); then
@@ -705,6 +796,19 @@ restore_buildkite_cache() {
     echo "Buildkite Cache restore failed; starting the Go caches cold" >&2
     empty_buildkite_cache_targets
   fi
+
+  # post-command completes the module cache before saving it unless this
+  # restore was an exact hit, which the marker it writes then shows.
+  SETUP_GO_MODULES_COMPLETE=false
+  if [ "$(cat "${GO_MOD_CACHE_DIR}/${MODULES_MARKER}" 2>/dev/null)" = "$(modules_marker_value)" ]; then
+    SETUP_GO_MODULES_COMPLETE=true
+  fi
+}
+
+MODULES_MARKER=".setup-go-buildkite-cache-key"
+
+modules_marker_value() {
+  printf '%s %s' "$SETUP_GO_VERSION" "$SETUP_GO_MOD_HASH"
 }
 
 # Empties the directories of the selected caches. The module cache has
@@ -733,6 +837,7 @@ main() {
   local mise_exports
 
   resolve_working_directory
+  resolve_go_work
   decide_buildkite_cache
   resolve_cache_root_and_mise_dir
   resolve_go_cache_dirs
@@ -792,8 +897,8 @@ main() {
   fi
 
   select_toolchain_cache
-  SETUP_GO_STEP="$(build_cache_step_id)"
   if [ "${#CACHE_NAMES[@]}" -gt 0 ]; then
+    compute_cache_key_hashes
     restore_buildkite_cache
   fi
 
@@ -812,6 +917,10 @@ main() {
   if [ "${#CACHE_NAMES[@]}" -gt 0 ]; then
     export_value SETUP_GO_VERSION "$GO_VERSION"
     export_value SETUP_GO_STEP "$SETUP_GO_STEP"
+    export_value SETUP_GO_MOD_HASH "$SETUP_GO_MOD_HASH"
+    export_value SETUP_GO_SRC_HASH "$SETUP_GO_SRC_HASH"
+    export_value SETUP_GO_MODULES_COMPLETE "$SETUP_GO_MODULES_COMPLETE"
+    export_value SETUP_GO_DIR "$WORKING_DIRECTORY"
     export_value SETUP_GO_BUILDKITE_CACHE_DIR "$BUILDKITE_CACHE_ROOT"
     export_value SETUP_GO_BUILDKITE_CACHES "${CACHE_NAMES[*]}"
   fi

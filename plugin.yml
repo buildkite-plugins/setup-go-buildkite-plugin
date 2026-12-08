@@ -15,7 +15,7 @@ configuration:
       description: Path to a file containing the Go version. Relative paths are resolved from dir.
     dir:
       type: string
-      description: Directory where version discovery runs. Defaults to the checkout directory.
+      description: Directory where version discovery runs and whose Go files key the caches. Defaults to the checkout directory. It doesn't change where the command runs.
     mise-version:
       type: string
       description: Version of mise to install, for example 2026.3.9 or latest. When unset, setup-go uses the mise on the PATH, or installs the latest when there's none.

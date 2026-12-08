@@ -3,14 +3,16 @@
 # The hooks run `buildkite-agent cache restore` and `cache save` from the
 # plugin's agent-private cache root (.setup-go-buildkite-cache/<agent name>
 # beside the checkout), so target paths are relative to it and the same on
-# every agent.
-# `src` in that root is a symlink to the plugin's working directory (`dir`), so
-# checksum patterns hash the repository's files. pre-command exports
-# SETUP_GO_VERSION and picks which of these caches apply to the job.
+# every agent. pre-command picks which of these caches apply to the job and
+# exports the values the keys use:
 #
-# A checksum part errors when none of its patterns match a file, so the hooks
-# only use the module and build caches when the working directory has a go.mod
-# or go.work file.
+# - SETUP_GO_VERSION: the Go version.
+# - SETUP_GO_MOD_HASH: a hash of the go.mod and go.work files, taken from git's
+#   index (untracked files don't count) or, outside git, from the files.
+# - SETUP_GO_SRC_HASH: the same, plus every .go file.
+# - SETUP_GO_STEP: a hash of the step key, label, and dir.
+#
+# The files come from the directory of the go.work Go uses, or from dir.
 caches:
   # The whole installs/go directory, because a partial version such as 1.24 is
   # only a symlink to the patch release mise installed. pre-command uses it only
@@ -26,15 +28,17 @@ caches:
       - mise/installs/go
 
   # Falls back to the newest entry for the same Go version, OS, and arch, so a
-  # dependency change starts warm.
+  # dependency change starts warm. post-command runs `go mod download` before
+  # saving unless the restore was an exact hit, so an entry holds every module
+  # the build needs, not just the ones the first job happened to fetch.
   - name: setup_go_modules
     cache_key:
-      - setup_go_modules_v1
+      - setup_go_modules_v2
       - env: SETUP_GO_VERSION
       - agent: os
       - agent: arch
         fallback_limit: true
-      - checksum: ["src/**/go.mod", "src/go.work*"]
+      - env: SETUP_GO_MOD_HASH
     target_paths:
       - go/pkg/mod
 
@@ -42,18 +46,16 @@ caches:
   # GOCACHE would stay at its first save. That means every successful job that
   # changed .go files saves a new entry. The pipeline and step parts come
   # before fallback_limit, so a restore only falls back to this pipeline's and
-  # this step's newest entry. pre-command sets SETUP_GO_STEP to the step key,
-  # or a hash of the label for steps without one, since the step ID changes
-  # every build.
+  # this step's newest entry.
   - name: setup_go_build
     cache_key:
-      - setup_go_build_v2
+      - setup_go_build_v3
       - env: SETUP_GO_VERSION
       - agent: os
       - agent: arch
       - agent: pipeline
       - env: SETUP_GO_STEP
         fallback_limit: true
-      - checksum: ["src/**/go.mod", "src/go.work*", "src/**/*.go"]
+      - env: SETUP_GO_SRC_HASH
     target_paths:
       - go/build

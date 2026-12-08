@@ -39,7 +39,8 @@ If `version` and `version-file` are unset, the plugin searches `dir` in this ord
 1. `.tool-versions`
 2. `mise.toml`
 3. `.mise.toml`
-4. `go.work`
+4. the `go.work` Go uses: `GOWORK`, or the nearest `go.work` in `dir` or a
+   parent up to the checkout
 5. `go.mod`
 
 For `go.mod` and `go.work`, `toolchain go1.x.y` wins over `go 1.x`, while `toolchain default` falls back to the `go` directive.
@@ -52,8 +53,11 @@ steps:
     plugins:
       - setup-go#v0.2.0:
           dir: backend
-    command: go test ./...
+    command: cd backend && go test ./...
 ```
+
+`dir` tells setup-go where to find the Go version and module files. It doesn't
+change the directory your command runs in, so `cd` there yourself.
 
 ### Buildkite Cache
 
@@ -86,10 +90,21 @@ command exits 0. The caches are defined in
 
 The module cache falls back to the newest entry for the same Go version, OS,
 and architecture, and the build cache to the newest entry for the same
-pipeline and step too, so a dependency or source change starts warm. Give your
-Go steps a `key:`, so renaming a step doesn't start its build cache cold.
-Saved entries can't be replaced, so every successful job whose `.go` files
-changed saves a new build cache entry.
+pipeline and step too, so a dependency or source change starts warm. A step's
+identity is a hash of its `key`, its label, and `dir`, so renaming a step or
+changing its label starts its build cache cold. Buildkite doesn't pass matrix
+values to plugins, so put `{{matrix}}` in a matrix step's label to give each
+job its own build cache. Saved entries can't be replaced, so every successful
+job whose `.go` files changed saves a new build cache entry.
+
+The keys hash the `go.mod`, `go.work`, and `.go` files below `dir`, or below
+the `go.work` Go uses. In a git checkout they come from git's index, so they
+don't walk the tree and untracked files, such as generated code, don't count.
+
+Before saving the module cache, unless the restore was an exact hit, setup-go
+runs `go mod download` in `dir`, so the entry holds every module the build
+needs. If that fails, for example for private modules without credentials, it
+skips the module save and says why.
 Repositories without a `go.mod` or `go.work` only cache the toolchain.
 
 A restore deletes each target directory before extracting, so with Buildkite
@@ -160,8 +175,8 @@ saving entries that trusted builds restore.
 
 - `version`: Go version to install, for example `1.27.3`. Highest precedence.
 - `version-file`: file containing the Go version. Relative paths are resolved from `dir`.
-- `dir`: directory used for version discovery. Defaults to the checkout directory.
-- `mise-version`: mise version to install, such as `2026.12.5` or `latest`. When unset, setup-go uses the `mise` on the PATH, or installs the latest when there's none.
+- `dir`: directory used for version discovery and for the module and build cache keys. Relative paths are resolved from the checkout. Defaults to the checkout directory. It doesn't change where the command runs; `cd` there in the command.
+- `mise-version`: mise version to install, such as `2026.12.5` or `latest`. When unset, setup-go uses the `mise` on the PATH, or installs the latest when there's none. On Buildkite hosted agents a pinned mise is downloaded on every job, which takes about 1.4s.
 - `buildkite-cache` (default: `true` on Buildkite hosted agents, `false` elsewhere): restore and save the Go toolchain and caches with Buildkite Cache. See [Buildkite Cache](#buildkite-cache).
 - `cache-root`: root directory for `GOCACHE`, `GOMODCACHE`, `GOPATH`, and `GOLANGCI_LINT_CACHE`. When set, `MISE_DATA_DIR` is colocated under `<cache-root>/mise`.
 

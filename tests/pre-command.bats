@@ -92,6 +92,10 @@ write_go_mock() {
 set -euo pipefail
 
 case "${1:-}" in
+  mod)
+    echo "go mod ${2:-} pwd=${PWD}" >> "${MISE_MOCK_LOG:?}"
+    [ -z "${GO_MOCK_MOD_DOWNLOAD_FAIL:-}" ] || { echo "go: private.example.com/x: auth required" >&2; exit 1; }
+    ;;
   env)
     if [ "${2:-}" = "-json" ]; then
       version="${GOROOT##*/}"
@@ -594,7 +598,6 @@ use_buildkite_cache_mise_dir() {
   [ "${status}" -eq 0 ]
   [ "$(grep -n 'cache restore' "${MISE_MOCK_LOG}" | cut -d: -f1)" -lt "$(grep -n '^install .*go@1.24.0' "${MISE_MOCK_LOG}" | cut -d: -f1)" ]
   grep -Fx "buildkite-agent pwd=${bk_cache_root} SETUP_GO_VERSION=1.24.0 cache restore --cache-config-file ${PWD}/buildkite-cache.yml --name setup_go_toolchain --name setup_go_modules --name setup_go_build" "${MISE_MOCK_LOG}"
-  [ "$(readlink "${bk_cache_root}/src")" = "${BUILDKITE_BUILD_CHECKOUT_PATH}" ]
   grep -F "export MISE_DATA_DIR=${bk_cache_root}/mise" "${BUILDKITE_ENV_FILE}"
   grep -F "export GOMODCACHE=${bk_cache_root}/go/pkg/mod" "${BUILDKITE_ENV_FILE}"
   grep -F "export GOCACHE=${bk_cache_root}/go/build" "${BUILDKITE_ENV_FILE}"
@@ -649,7 +652,7 @@ use_buildkite_cache_mise_dir() {
 
   [ "${status}" -eq 0 ]
   grep -F "cache restore" "${MISE_MOCK_LOG}" | grep -E -- "--name setup_go_modules --name setup_go_build$"
-  [ "$(readlink "${TEST_TMPDIR}/.setup-go-buildkite-cache/agent-1/src")" = "${BUILDKITE_BUILD_CHECKOUT_PATH}/backend" ]
+  grep -Fx "export SETUP_GO_DIR=${BUILDKITE_BUILD_CHECKOUT_PATH}/backend" "${BUILDKITE_ENV_FILE}"
 }
 
 @test "buildkite-cache leaves directories set from the environment alone" {
@@ -915,30 +918,59 @@ MOCK
   run ! grep -F "path mise ran" "${MISE_MOCK_LOG}"
 }
 
-@test "buildkite-cache keys the build cache by step key, or a stable hash of the label" {
+@test "buildkite-cache gives each step key, label, and dir its own build cache identity" {
   write_buildkite_agent_mock
   use_buildkite_cache_mise_dir
   export BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE="true"
   export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
-  printf 'module example.com/x\n\ngo 1.24.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/go.mod"
+  mkdir -p "${BUILDKITE_BUILD_CHECKOUT_PATH}/api" "${BUILDKITE_BUILD_CHECKOUT_PATH}/worker"
+  printf 'module example.com/x\n\ngo 1.24.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/api/go.mod"
+  printf 'module example.com/y\n\ngo 1.24.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/worker/go.mod"
 
-  export BUILDKITE_STEP_KEY="test"
-  run bash hooks/pre-command
-  [ "${status}" -eq 0 ]
-  grep -Fx "export SETUP_GO_STEP=test" "${BUILDKITE_ENV_FILE}"
-
-  unset BUILDKITE_STEP_KEY
-  for label in ":golang: Test" ":golang: Test" ":golang: Lint"; do
-    export BUILDKITE_STEP_ID="$RANDOM"
-    export BUILDKITE_LABEL="${label}"
+  # key|label|dir, one job per line. The first two are the same step in two
+  # builds (the step ID differs); the rest change one input each, such as a
+  # keyed matrix whose label Buildkite fills in per job.
+  while IFS='|' read -r key label dir; do
+    export BUILDKITE_STEP_KEY="${key}" BUILDKITE_LABEL="${label}" BUILDKITE_STEP_ID="$RANDOM"
+    export BUILDKITE_PLUGIN_SETUP_GO_DIR="${BUILDKITE_BUILD_CHECKOUT_PATH}/${dir}"
     : > "${BUILDKITE_ENV_FILE}"
     run bash hooks/pre-command
     [ "${status}" -eq 0 ]
-    grep -E "^export SETUP_GO_STEP=label-[0-9]+$" "${BUILDKITE_ENV_FILE}" >> "${TEST_TMPDIR}/steps"
-  done
-  # The same label gives the same value across builds; another label differs.
+    grep -E "^export SETUP_GO_STEP=step-[0-9a-f]{16}$" "${BUILDKITE_ENV_FILE}" | cut -d= -f2 >> "${TEST_TMPDIR}/steps"
+  done <<'JOBS'
+test|:golang: Test|api
+test|:golang: Test|api
+test|:golang: Test linux|api
+test|:golang: Test|worker
+|:golang: Test|api
+JOBS
+
   [ "$(sed -n 1p "${TEST_TMPDIR}/steps")" = "$(sed -n 2p "${TEST_TMPDIR}/steps")" ]
-  [ "$(sed -n 1p "${TEST_TMPDIR}/steps")" != "$(sed -n 3p "${TEST_TMPDIR}/steps")" ]
+  [ "$(sort -u "${TEST_TMPDIR}/steps" | wc -l)" -eq 4 ]
+}
+
+@test "buildkite-cache step identity doesn't depend on the agent's build path" {
+  write_buildkite_agent_mock
+  unset MISE_DATA_DIR
+  export BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE="true"
+  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
+  export BUILDKITE_STEP_KEY="test"
+
+  for agent in agent-a agent-b; do
+    export BUILDKITE_AGENT_NAME="${agent}"
+    export BUILDKITE_BUILD_CHECKOUT_PATH="${TEST_TMPDIR}/builds/${agent}/pipeline"
+    mkdir -p "${BUILDKITE_BUILD_CHECKOUT_PATH}/api"
+    printf 'module example.com/x\n\ngo 1.24.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/api/go.mod"
+    export BUILDKITE_PLUGIN_SETUP_GO_DIR="${BUILDKITE_BUILD_CHECKOUT_PATH}/api"
+    write_mise_mock "${TEST_TMPDIR}/builds/${agent}/.setup-go-buildkite-cache/${agent}/mise"
+    : > "${BUILDKITE_ENV_FILE}"
+    run bash hooks/pre-command
+    [ "${status}" -eq 0 ]
+    grep -E "^export SETUP_GO_(STEP|MOD_HASH|SRC_HASH)=" "${BUILDKITE_ENV_FILE}" > "${TEST_TMPDIR}/keys-${agent}"
+  done
+
+  [ "$(wc -l < "${TEST_TMPDIR}/keys-agent-a")" -eq 3 ]
+  diff "${TEST_TMPDIR}/keys-agent-a" "${TEST_TMPDIR}/keys-agent-b"
 }
 
 @test "points GOBIN outside the cached Go install that mise env sets it to" {
@@ -983,4 +1015,140 @@ MOCK
   [ "${status}" -eq 0 ]
   [[ "${output}" != *"from the PATH: ${TEST_TMPDIR}/mock-bin/go"* ]]
   grep -F "install pwd=${BUILDKITE_BUILD_CHECKOUT_PATH} install go@1.24.0" "${MISE_MOCK_LOG}"
+}
+
+@test "buildkite-cache completes the module cache before saving it unless the restore was exact" {
+  write_buildkite_agent_mock
+  use_buildkite_cache_mise_dir
+  bk_cache_root="${TEST_TMPDIR}/.setup-go-buildkite-cache/agent-1"
+  export BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE="true"
+  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
+  mkdir -p "${BUILDKITE_BUILD_CHECKOUT_PATH}/api"
+  printf 'module example.com/x\n\ngo 1.24.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/api/go.mod"
+  export BUILDKITE_PLUGIN_SETUP_GO_DIR="${BUILDKITE_BUILD_CHECKOUT_PATH}/api"
+
+  # A miss: post-command downloads every module in dir, then saves.
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+  grep -Fx "export SETUP_GO_MODULES_COMPLETE=false" "${BUILDKITE_ENV_FILE}"
+  run bash -c ". '${BUILDKITE_ENV_FILE}'; BUILDKITE_COMMAND_EXIT_STATUS=0 bash hooks/post-command"
+  [ "${status}" -eq 0 ]
+  [ "$(grep -n "go mod download pwd=${BUILDKITE_BUILD_CHECKOUT_PATH}/api" "${MISE_MOCK_LOG}" | cut -d: -f1)" -lt "$(grep -n "cache save" "${MISE_MOCK_LOG}" | cut -d: -f1)" ]
+  grep -F "cache save" "${MISE_MOCK_LOG}" | grep -F -- "--name setup_go_modules"
+
+  # The same key again, as after an exact hit: nothing to download.
+  : > "${MISE_MOCK_LOG}"
+  : > "${BUILDKITE_ENV_FILE}"
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+  grep -Fx "export SETUP_GO_MODULES_COMPLETE=true" "${BUILDKITE_ENV_FILE}"
+  run bash -c ". '${BUILDKITE_ENV_FILE}'; BUILDKITE_COMMAND_EXIT_STATUS=0 bash hooks/post-command"
+  [ "${status}" -eq 0 ]
+  run ! grep -F "go mod download" "${MISE_MOCK_LOG}"
+
+  # A changed go.mod is a different key, so the marker no longer matches.
+  printf 'module example.com/x\n\ngo 1.24.0\n\nrequire example.com/y v1.0.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/api/go.mod"
+  : > "${BUILDKITE_ENV_FILE}"
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+  grep -Fx "export SETUP_GO_MODULES_COMPLETE=false" "${BUILDKITE_ENV_FILE}"
+}
+
+@test "buildkite-cache doesn't save the module cache when go mod download fails" {
+  write_buildkite_agent_mock
+  use_buildkite_cache_mise_dir
+  export BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE="true"
+  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
+  printf 'module example.com/x\n\ngo 1.24.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/go.mod"
+
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+  run bash -c ". '${BUILDKITE_ENV_FILE}'; GO_MOCK_MOD_DOWNLOAD_FAIL=1 BUILDKITE_COMMAND_EXIT_STATUS=0 bash hooks/post-command"
+
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"Not saving the Go module cache: go mod download failed in ${BUILDKITE_BUILD_CHECKOUT_PATH}"* ]]
+  grep -F "cache save" "${MISE_MOCK_LOG}" | grep -E -- "--cache-config-file [^ ]+ --name setup_go_toolchain --name setup_go_build$"
+}
+
+@test "takes the Go version from a go.work above dir and hashes the workspace" {
+  write_buildkite_agent_mock
+  use_buildkite_cache_mise_dir
+  export BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE="true"
+  mkdir -p "${BUILDKITE_BUILD_CHECKOUT_PATH}/services/api" "${BUILDKITE_BUILD_CHECKOUT_PATH}/services/worker"
+  printf 'go 1.25.4\n\nuse (\n\t./services/api\n\t./services/worker\n)\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/go.work"
+  printf 'module example.com/api\n\ngo 1.25.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/services/api/go.mod"
+  printf 'module example.com/worker\n\ngo 1.25.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/services/worker/go.mod"
+  export BUILDKITE_PLUGIN_SETUP_GO_DIR="${BUILDKITE_BUILD_CHECKOUT_PATH}/services/api"
+
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"Using Go version: 1.25.4 (${BUILDKITE_BUILD_CHECKOUT_PATH}/go.work)"* ]]
+  grep -F "install pwd=${BUILDKITE_BUILD_CHECKOUT_PATH}/services/api install go@1.25.4" "${MISE_MOCK_LOG}"
+  grep -E "^export SETUP_GO_MOD_HASH=" "${BUILDKITE_ENV_FILE}" > "${TEST_TMPDIR}/before"
+
+  # Another workspace module's go.mod is part of the module key.
+  printf 'module example.com/worker\n\ngo 1.25.0\n\nrequire example.com/z v1.0.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/services/worker/go.mod"
+  : > "${BUILDKITE_ENV_FILE}"
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+  run ! diff "${TEST_TMPDIR}/before" <(grep -E "^export SETUP_GO_MOD_HASH=" "${BUILDKITE_ENV_FILE}")
+
+  # GOWORK=off makes Go ignore the go.work, so setup-go does too.
+  export GOWORK=off
+  : > "${BUILDKITE_ENV_FILE}"
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"Using Go version: 1.25.0 (${BUILDKITE_BUILD_CHECKOUT_PATH}/services/api/go.mod)"* ]]
+}
+
+@test "resolves a relative dir so its mise config is used" {
+  export MISE_MOCK_CONFIG_GO_VERSION="1.25.3"
+  mkdir -p "${BUILDKITE_BUILD_CHECKOUT_PATH}/backend"
+  printf 'go 1.25.3\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/backend/.tool-versions"
+  printf 'module example.com/x\n\ngo 1.25.4\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/backend/go.mod"
+  export BUILDKITE_PLUGIN_SETUP_GO_DIR="backend"
+  hook="${PWD}/hooks/pre-command"
+
+  cd "${BUILDKITE_BUILD_CHECKOUT_PATH}"
+  run bash "${hook}"
+
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"Using Go version: 1.25.3 (${BUILDKITE_BUILD_CHECKOUT_PATH}/backend/.tool-versions)"* ]]
+  grep -Fx "export MISE_TRUSTED_CONFIG_PATHS=${BUILDKITE_BUILD_CHECKOUT_PATH}/backend" "${BUILDKITE_ENV_FILE}"
+}
+
+@test "buildkite-cache hashes tracked Go files from git, and the files themselves outside git" {
+  write_buildkite_agent_mock
+  use_buildkite_cache_mise_dir
+  export BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE="true"
+  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
+  checkout="${BUILDKITE_BUILD_CHECKOUT_PATH}"
+  printf 'module example.com/x\n\ngo 1.24.0\n' > "${checkout}/go.mod"
+  printf 'package main\n' > "${checkout}/main.go"
+
+  src_hash() {
+    : > "${BUILDKITE_ENV_FILE}"
+    run bash hooks/pre-command
+    [ "${status}" -eq 0 ]
+    grep -E "^export SETUP_GO_SRC_HASH=[0-9a-f]{16}$" "${BUILDKITE_ENV_FILE}"
+  }
+
+  # Outside git, a file's contents count.
+  no_git_1="$(src_hash)"
+  printf 'package main\n\nfunc main() {}\n' > "${checkout}/main.go"
+  [ "$(src_hash)" != "${no_git_1}" ]
+
+  command -v git >/dev/null 2>&1 || skip "git is not installed"
+  git -C "${checkout}" init -q
+  git -C "${checkout}" add go.mod main.go
+  tracked="$(src_hash)"
+  # Untracked files, including ones under node_modules, don't count.
+  mkdir -p "${checkout}/node_modules/pkg" "${checkout}/gen"
+  printf 'package pkg\n' > "${checkout}/node_modules/pkg/x.go"
+  printf 'package gen\n' > "${checkout}/gen/gen.go"
+  [ "$(src_hash)" = "${tracked}" ]
+  # A staged change does.
+  printf 'package main\n\nfunc main() { println() }\n' > "${checkout}/main.go"
+  git -C "${checkout}" add main.go
+  [ "$(src_hash)" != "${tracked}" ]
 }

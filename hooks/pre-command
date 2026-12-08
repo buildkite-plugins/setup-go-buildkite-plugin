@@ -608,50 +608,36 @@ has_go_module_files() {
   [ -n "$(find "$WORKING_DIRECTORY" \( -name go.mod -o -name 'go.work*' \) -type f -print -quit 2>/dev/null)" ]
 }
 
-# The mise plugin exports MISE_DATA_DIR and installs mise there. When it ran
-# before this plugin, reuse its mise and leave toolchains to it.
-mise_plugin_ran() {
-  [ -n "${MISE_DATA_DIR:-}" ] && [ -x "${MISE_DATA_DIR}/bin/mise" ] &&
-    [[ "${BUILDKITE_PLUGINS:-}" == *mise-buildkite-plugin* ]]
+# Reports whether the go on the PATH is the requested version, so neither
+# mise nor Buildkite Cache needs to provide it. A partial version such as 1.24
+# matches any 1.24 patch release. GOTOOLCHAIN=local stops go from switching to
+# the toolchain go.mod asks for.
+go_on_path_matches() {
+  local version
+
+  command -v go >/dev/null 2>&1 || return 1
+  version="$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null)" || return 1
+  version="${version#go}"
+  [ "$version" = "$GO_VERSION" ] || [[ "$version" == "${GO_VERSION}".* ]]
 }
 
-# Adds the toolchain cache, which holds mise's installs/go, unless the Go
-# version is already installed (preinstalled on the image, by the mise plugin,
-# or by an earlier job on this agent), or the mise plugin manages toolchains.
+# Adds the toolchain cache, which holds mise's installs/go. It only covers a
+# mise data dir this plugin created in the agent-private root, and only when
+# the Go version isn't installed there yet. Go from the PATH or from a mise data
+# dir set in the environment, such as the mise plugin's, isn't cached here.
 select_toolchain_cache() {
-  local installs="${MISE_DIR}/installs/go"
-  local target="${BUILDKITE_CACHE_ROOT}/mise/installs/go"
-
-  if [ "$BUILDKITE_CACHE_ENABLED" != true ]; then
-    return
-  fi
-
-  if [ -x "${installs}/${GO_VERSION}/bin/go" ]; then
-    echo "Not caching the Go toolchain in Buildkite Cache: Go ${GO_VERSION} is already installed"
+  if [ "$BUILDKITE_CACHE_ENABLED" != true ] || [ "$GO_FROM_PATH" = true ]; then
     return
   fi
 
   if [ "$MISE_DIR" != "${BUILDKITE_CACHE_ROOT}/mise" ]; then
-    if [ "$MISE_PLUGIN_RAN" = true ]; then
-      echo "Not caching the Go toolchain in Buildkite Cache: the mise plugin manages toolchains"
-      return
-    fi
+    echo "Not caching the Go toolchain in Buildkite Cache: MISE_DATA_DIR is set"
+    return
+  fi
 
-    # Hosted images preset MISE_DATA_DIR (for example /mise), which
-    # buildkite-cache.yml can't name. Each hosted job has its own instance, so
-    # point its installs/go at the agent-private root. A restore replaces the
-    # target, so only do this when no other Go is installed there.
-    if [ "${BUILDKITE_COMPUTE_TYPE:-self-hosted}" != "hosted" ]; then
-      echo "Not caching the Go toolchain in Buildkite Cache: MISE_DATA_DIR is set"
-      return
-    fi
-    if [ -n "$(ls -A "$installs" 2>/dev/null)" ]; then
-      echo "Not caching the Go toolchain in Buildkite Cache: other Go versions are installed in ${installs}"
-      return
-    fi
-    rm -rf "$installs"
-    mkdir -p "$(dirname "$installs")" "$target"
-    ln -sfn "$target" "$installs"
+  if [ -x "${MISE_DIR}/installs/go/${GO_VERSION}/bin/go" ]; then
+    echo "Not caching the Go toolchain in Buildkite Cache: Go ${GO_VERSION} is already installed"
+    return
   fi
 
   CACHE_NAMES=(setup_go_toolchain ${CACHE_NAMES[@]+"${CACHE_NAMES[@]}"})
@@ -753,10 +739,12 @@ main() {
 
   ensure_cache_dirs
 
-  MISE_PLUGIN_RAN=false
-  if mise_plugin_ran; then
-    MISE_PLUGIN_RAN=true
-    echo "Using mise from the mise plugin: ${MISE_BINARY}"
+  # mise resolves the Go version from the repository's config, so the plugin
+  # always needs one. Reuse a mise on the PATH, such as the mise plugin's.
+  if command -v mise >/dev/null 2>&1; then
+    MISE_BINARY="$(command -v mise)"
+    MISE_BIN="$(dirname "$MISE_BINARY")"
+    echo "Using mise from the PATH: ${MISE_BINARY}"
   else
     requested_mise_version_raw="$(plugin_cfg_default mise-version latest)"
     if [ "$requested_mise_version_raw" = "latest" ]; then
@@ -779,13 +767,21 @@ main() {
   resolve_go_version
   echo "Using Go version: ${GO_VERSION} (${GO_VERSION_SOURCE})"
 
+  GO_FROM_PATH=false
+  if go_on_path_matches; then
+    GO_FROM_PATH=true
+    echo "Using Go ${GO_VERSION} from the PATH: $(command -v go)"
+  fi
+
   select_toolchain_cache
   if [ "${#CACHE_NAMES[@]}" -gt 0 ]; then
     restore_buildkite_cache
   fi
 
   run_mise --version
-  run_mise install "$GO_MISE_TARGET"
+  if [ "$GO_FROM_PATH" = false ]; then
+    run_mise install "$GO_MISE_TARGET"
+  fi
 
   export_value MISE_DATA_DIR "$MISE_DIR"
   export_value MISE_TRUSTED_CONFIG_PATHS "$WORKING_DIRECTORY"
@@ -799,8 +795,10 @@ main() {
     export_value SETUP_GO_BUILDKITE_CACHE_DIR "$BUILDKITE_CACHE_ROOT"
     export_value SETUP_GO_BUILDKITE_CACHES "${CACHE_NAMES[*]}"
   fi
-  mise_exports="$(run_mise env --shell bash "$GO_MISE_TARGET")"
-  apply_shell_exports "$mise_exports"
+  if [ "$GO_FROM_PATH" = false ]; then
+    mise_exports="$(run_mise env --shell bash "$GO_MISE_TARGET")"
+    apply_shell_exports "$mise_exports"
+  fi
 
   export_value PATH "${GOBIN:-${GO_BIN_DIR}}:${PATH}"
   go env -json GOVERSION GOROOT GOPATH GOMODCACHE GOCACHE GOBIN

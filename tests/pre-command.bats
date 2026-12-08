@@ -720,36 +720,6 @@ use_buildkite_cache_mise_dir() {
   run ! grep -F "buildkite-agent" "${MISE_MOCK_LOG}"
 }
 
-@test "buildkite-cache caches the toolchain for a preset MISE_DATA_DIR on hosted agents" {
-  write_buildkite_agent_mock
-  bk_cache_root="${TEST_TMPDIR}/.setup-go-buildkite-cache/agent-1"
-  export BUILDKITE_COMPUTE_TYPE="hosted"
-  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
-
-  run bash hooks/pre-command
-
-  [ "${status}" -eq 0 ]
-  grep -F "cache restore" "${MISE_MOCK_LOG}" | grep -E -- "--name setup_go_toolchain$"
-  [ "$(readlink "${MISE_DATA_DIR}/installs/go")" = "${bk_cache_root}/mise/installs/go" ]
-  [ -x "${bk_cache_root}/mise/installs/go/1.24.0/bin/go" ]
-  grep -F "export MISE_DATA_DIR=${MISE_DATA_DIR}" "${BUILDKITE_ENV_FILE}"
-}
-
-@test "buildkite-cache leaves other Go versions in a preset MISE_DATA_DIR alone" {
-  write_buildkite_agent_mock
-  export BUILDKITE_COMPUTE_TYPE="hosted"
-  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
-  mkdir -p "${MISE_DATA_DIR}/installs/go/1.23.0"
-
-  run bash hooks/pre-command
-
-  [ "${status}" -eq 0 ]
-  [[ "${output}" == *"other Go versions are installed"* ]]
-  [ ! -L "${MISE_DATA_DIR}/installs/go" ]
-  [ -d "${MISE_DATA_DIR}/installs/go/1.23.0" ]
-  run ! grep -F "setup_go_toolchain" "${MISE_MOCK_LOG}"
-}
-
 @test "buildkite-cache skips the toolchain when the Go version is already installed" {
   write_buildkite_agent_mock
   use_buildkite_cache_mise_dir
@@ -773,25 +743,6 @@ use_buildkite_cache_mise_dir() {
 
   [ "${status}" -eq 0 ]
   grep -F "cache save" "${MISE_MOCK_LOG}" | grep -E -- "--cache-config-file [^ ]+ --name setup_go_modules --name setup_go_build$"
-}
-
-@test "buildkite-cache reuses mise from the mise plugin and leaves toolchains to it" {
-  write_buildkite_agent_mock
-  # Without reuse, the default latest mise-version would call the failing curl mock.
-  unset BUILDKITE_PLUGIN_SETUP_GO_MISE_VERSION
-  export BUILDKITE_PLUGINS='[{"github.com/buildkite-plugins/mise-buildkite-plugin#v1.2.0":{"cache":true}},{"github.com/buildkite-plugins/setup-go-buildkite-plugin#v0.2.0":null}]'
-  export BUILDKITE_COMPUTE_TYPE="hosted"
-  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
-  printf 'module example.com/x\n\ngo 1.24.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/go.mod"
-
-  run bash hooks/pre-command
-
-  [ "${status}" -eq 0 ]
-  [[ "${output}" == *"Using mise from the mise plugin: ${MISE_DATA_DIR}/bin/mise"* ]]
-  [[ "${output}" == *"the mise plugin manages toolchains"* ]]
-  grep -F "install pwd=${BUILDKITE_BUILD_CHECKOUT_PATH} install go@1.24.0" "${MISE_MOCK_LOG}"
-  grep -F "cache restore" "${MISE_MOCK_LOG}" | grep -E -- "--cache-config-file [^ ]+ --name setup_go_modules --name setup_go_build$"
-  [ ! -L "${MISE_DATA_DIR}/installs/go" ]
 }
 
 @test "buildkite-cache is off without an agent name" {
@@ -848,4 +799,88 @@ use_buildkite_cache_mise_dir() {
   grep -F "install pwd=${BUILDKITE_BUILD_CHECKOUT_PATH} install go@1.24.0" "${MISE_MOCK_LOG}"
   [ -x "${bk_cache_root}/mise/installs/go/1.24.0/bin/go" ]
   grep -Fx "export SETUP_GO_BUILDKITE_CACHES=setup_go_toolchain\\ setup_go_modules\\ setup_go_build" "${BUILDKITE_ENV_FILE}"
+}
+
+# A go on the PATH that reports GO_MOCK_VERSION, but only with GOTOOLCHAIN=local,
+# so the hook can't be switched to another toolchain while checking it.
+write_go_on_path_mock() {
+  cat > "${TEST_TMPDIR}/mock-bin/go" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = "env" ] && [ "${2:-}" = "GOVERSION" ]; then
+  [ "${GOTOOLCHAIN:-}" = "local" ] || { echo "go1.99.0"; exit 0; }
+  echo "go${GO_MOCK_VERSION:?}"
+elif [ "${1:-}" = "env" ] && [ "${2:-}" = "-json" ]; then
+  echo "{\"GOVERSION\": \"go${GO_MOCK_VERSION:?}\"}"
+else
+  exit 1
+fi
+MOCK
+  chmod +x "${TEST_TMPDIR}/mock-bin/go"
+}
+
+@test "buildkite-cache does not cache the toolchain in a mise data dir from the environment" {
+  write_buildkite_agent_mock
+  export BUILDKITE_COMPUTE_TYPE="hosted"
+  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
+  printf 'module example.com/x\n\ngo 1.24.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/go.mod"
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"Not caching the Go toolchain in Buildkite Cache: MISE_DATA_DIR is set"* ]]
+  grep -F "install pwd=${BUILDKITE_BUILD_CHECKOUT_PATH} install go@1.24.0" "${MISE_MOCK_LOG}"
+  [ ! -L "${MISE_DATA_DIR}/installs/go" ]
+  [ -x "${MISE_DATA_DIR}/installs/go/1.24.0/bin/go" ]
+  grep -F "cache restore" "${MISE_MOCK_LOG}" | grep -E -- "--cache-config-file [^ ]+ --name setup_go_modules --name setup_go_build$"
+}
+
+@test "reuses mise from the PATH and installs Go with it" {
+  write_buildkite_agent_mock
+  # With the default latest mise-version, installing mise would call the failing curl mock.
+  unset BUILDKITE_PLUGIN_SETUP_GO_MISE_VERSION
+  export PATH="${MISE_DATA_DIR}/bin:${PATH}"
+  export BUILDKITE_COMPUTE_TYPE="hosted"
+  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"Using mise from the PATH: ${MISE_DATA_DIR}/bin/mise"* ]]
+  grep -F "install pwd=${BUILDKITE_BUILD_CHECKOUT_PATH} install go@1.24.0" "${MISE_MOCK_LOG}"
+  run ! grep -F "setup_go_toolchain" "${MISE_MOCK_LOG}"
+}
+
+@test "uses the go on the PATH when it reports the requested version" {
+  write_buildkite_agent_mock
+  write_go_on_path_mock
+  use_buildkite_cache_mise_dir
+  export GO_MOCK_VERSION="1.24.3"
+  export BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE="true"
+  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24"
+  printf 'module example.com/x\n\ngo 1.24.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/go.mod"
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"Using Go 1.24 from the PATH: ${TEST_TMPDIR}/mock-bin/go"* ]]
+  run ! grep -E "^(install|env) " "${MISE_MOCK_LOG}"
+  grep -F "cache restore" "${MISE_MOCK_LOG}" | grep -E -- "--cache-config-file [^ ]+ --name setup_go_modules --name setup_go_build$"
+  run ! grep -F "GOROOT" "${BUILDKITE_ENV_FILE}"
+}
+
+@test "installs Go with mise when the go on the PATH is another version" {
+  write_buildkite_agent_mock
+  write_go_on_path_mock
+  use_buildkite_cache_mise_dir
+  export GO_MOCK_VERSION="1.24.30"
+  export BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE="true"
+  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.3"
+  printf 'module example.com/x\n\ngo 1.24.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/go.mod"
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  grep -F "install pwd=${BUILDKITE_BUILD_CHECKOUT_PATH} install go@1.24.3" "${MISE_MOCK_LOG}"
+  grep -F "cache restore" "${MISE_MOCK_LOG}" | grep -F -- "--name setup_go_toolchain --name setup_go_modules --name setup_go_build"
 }

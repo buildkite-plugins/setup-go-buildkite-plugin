@@ -55,24 +55,11 @@ steps:
     command: go test ./...
 ```
 
-### Hosted agent cache volumes
-
-```yml
-cache: ".buildkite/cache-volume"
-
-steps:
-  - label: ":golang: Test"
-    plugins:
-      - setup-go#v0.1.1: ~
-    command: go test ./...
-```
-
-When running on Buildkite hosted agents, the plugin automatically uses `/cache/bkcache/mise` for `MISE_DATA_DIR` and `/cache/bkcache/setup-go` for Go caches when a cache volume is attached. Buildkite only mounts that volume when the pipeline or step defines `cache`, so you still need to request one in `pipeline.yml`.
-
 ### Buildkite Cache
 
-On agents without a cache volume, set `buildkite-cache: true` to keep Go in
-[Buildkite Cache](https://buildkite.com/docs/pipelines/configure/cache):
+On Buildkite hosted agents the plugin keeps Go in
+[Buildkite Cache](https://buildkite.com/docs/pipelines/configure/cache) by
+default. Elsewhere, turn it on with `buildkite-cache: true`:
 
 ```yaml
 steps:
@@ -83,30 +70,49 @@ steps:
     command: go test ./...
 ```
 
-The hook restores the Go toolchain, the module cache, and the build and
-golangci-lint caches before Go is installed, and the `post-command` hook saves
-them after the command exits 0. A restore deletes each target directory before
-extracting, so with `buildkite-cache` on the plugin moves its default cache root
-(and the mise data dir, unless `MISE_DATA_DIR` is set) to
-`.setup-go-buildkite-cache` beside the checkout, and only restores into that
-directory. Buildkite's default build path is per agent and an agent runs one job
-at a time, so no other job uses it. The cache commands run from the checkout's
-parent and name the root and checksum files relative to it, so entries match
-across agents. Directories
-set with `cache-root`, `MISE_DATA_DIR`, `GOCACHE`, `GOMODCACHE`, or
-`GOLANGCI_LINT_CACHE` may be shared with other jobs, so they are saved but never
-restored, except on Buildkite hosted agents, where each job has its own
-ephemeral instance and every directory is safe to restore into. The toolchain caches mise's `installs/go`
-directory, keyed by the requested Go version, OS, and architecture. The module cache is keyed by `go.mod`, `go.sum`, and any
-workspace files, and the build caches also by `**/*.go` and `.golangci.*`; both
-fall back to the newest entry for the same Go version, OS, and architecture.
-Repositories without Go module files only cache the toolchain. It needs
-Buildkite agent v4.0.3 or later; older agents skip it. It is skipped when the
-hosted cache volume already holds the caches.
+The `pre-command` hook restores the Go toolchain, the module cache, and the build
+cache before Go is installed, and the `post-command` hook saves them after the
+command exits 0. The caches are defined in
+[`buildkite-cache.yml`](buildkite-cache.yml):
+
+- Toolchain: mise's `installs/go` directory, keyed by the Go version, OS, and
+  architecture.
+- Modules: `GOMODCACHE`, keyed by every `go.mod` below `dir` and any `go.work`
+  files.
+- Build: `GOCACHE`, keyed by the module files, every `.go` file below `dir`,
+  and the step's key (or ID, for steps without a key).
+
+The module and build caches fall back to the newest entry for the same Go
+version, OS, and architecture, so a dependency or source change starts warm.
+Repositories without a `go.mod` or `go.work` only cache the toolchain.
+
+A restore deletes each target directory before extracting, so with Buildkite
+Cache on the plugin keeps its caches and mise data in
+`.setup-go-buildkite-cache` beside the checkout. Buildkite's build path is per
+agent and an agent runs one job at a time, so no other job uses it. Directories
+set with `MISE_DATA_DIR`, `GOCACHE`, `GOMODCACHE`, or `GOPATH` may be shared
+with other jobs, so the plugin leaves them alone and doesn't cache them. Setting
+`cache-root` turns Buildkite Cache off. It needs Buildkite agent v4.0.3 or
+later; older agents skip it.
 
 Saved entries contain executables that later jobs run, so use a cache registry
 policy that stops untrusted builds, such as pull requests from forks, from
 saving entries that trusted builds restore.
+
+### Hosted agent cache volumes
+
+```yml
+cache: ".buildkite/cache-volume"
+
+steps:
+  - label: ":golang: Test"
+    plugins:
+      - setup-go#v0.1.1:
+          buildkite-cache: false
+    command: go test ./...
+```
+
+With `buildkite-cache: false` on Buildkite hosted agents, the plugin uses `/cache/bkcache/mise` for `MISE_DATA_DIR` and `/cache/bkcache/setup-go` for Go caches when a cache volume is attached. Buildkite only mounts that volume when the pipeline or step defines `cache`, so you still need to request one in `pipeline.yml`.
 
 ## Configuration
 
@@ -114,7 +120,7 @@ saving entries that trusted builds restore.
 - `version-file`: file containing the Go version. Relative paths are resolved from `dir`.
 - `dir`: directory used for version discovery. Defaults to the checkout directory.
 - `mise-version` (default: `latest`): mise version to install.
-- `buildkite-cache` (default: `false`): restore and save the Go toolchain and caches with Buildkite Cache. See [Buildkite Cache](#buildkite-cache).
+- `buildkite-cache` (default: `true` on Buildkite hosted agents, `false` elsewhere): restore and save the Go toolchain and caches with Buildkite Cache. See [Buildkite Cache](#buildkite-cache).
 - `cache-root`: root directory for `GOCACHE`, `GOMODCACHE`, `GOPATH`, and `GOLANGCI_LINT_CACHE`. When set, `MISE_DATA_DIR` is colocated under `<cache-root>/mise`.
 
 The default follows the latest mise release and replaces a cached installation
@@ -139,9 +145,10 @@ The plugin exports:
 - `GOPATH`
 - `GOLANGCI_LINT_CACHE`
 
-Default `MISE_DATA_DIR` values match `buildkite-plugins/mise-buildkite-plugin`:
+Default `MISE_DATA_DIR` values (without Buildkite Cache, they match `buildkite-plugins/mise-buildkite-plugin`):
 
-- hosted agents with a cache volume: `/cache/bkcache/mise`
+- with Buildkite Cache on: `.setup-go-buildkite-cache/mise` beside the checkout
+- hosted agents with a cache volume and Buildkite Cache off: `/cache/bkcache/mise`
 - `XDG_DATA_HOME/mise` when `XDG_DATA_HOME` is set
 - `~/.local/share/mise` otherwise
 

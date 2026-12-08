@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Set by pre-command only when buildkite-cache is enabled and supported.
-config_file="${SETUP_GO_BUILDKITE_CACHE_CONFIG:-}"
-if [ -z "$config_file" ]; then
+# Set by pre-command only when it restored caches from Buildkite Cache.
+caches="${SETUP_GO_BUILDKITE_CACHES:-}"
+if [ -z "$caches" ]; then
   exit 0
 fi
 
@@ -13,6 +13,12 @@ if [ "${BUILDKITE_COMMAND_EXIT_STATUS:-}" != "0" ]; then
   exit 0
 fi
 
+config_file="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/buildkite-cache.yml"
+name_args=()
+for name in $caches; do
+  name_args+=(--name "$name")
+done
+
 echo "~~~ :golang: Save Go caches to Buildkite Cache"
 cd "${SETUP_GO_BUILDKITE_CACHE_DIR:?}"
-buildkite-agent cache save --cache-config-file "$config_file"
+buildkite-agent cache save --cache-config-file "$config_file" "${name_args[@]}"

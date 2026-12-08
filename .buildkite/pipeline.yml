@@ -20,6 +20,15 @@ steps:
       - mise#v1.1.0: ~
       - ./: ~
 
+  - label: ":golang: Buildkite Cache smoke test"
+    command:
+      - "cd tests/fixtures/module"
+      - "go vet ./..."
+      - "go env GOVERSION GOCACHE GOMODCACHE"
+    plugins:
+      - ./:
+          dir: tests/fixtures/module
+
   - label: ":shell: Shellcheck"
     command:
       - 'export PATH="$${MISE_DATA_DIR:-$${HOME}/.local/share/mise}/bin:$${PATH}"'

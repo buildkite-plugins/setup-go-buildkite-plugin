@@ -1,0 +1,53 @@
+# Buildkite Cache configuration used by the buildkite-cache option.
+#
+# The hooks run `buildkite-agent cache restore` and `cache save` from the
+# plugin's job-private cache root (.setup-go-buildkite-cache beside the
+# checkout), so target paths are relative to it and the same on every agent.
+# `src` in that root is a symlink to the plugin's working directory (`dir`), so
+# checksum patterns hash the repository's files. pre-command exports
+# SETUP_GO_VERSION and picks which of these caches apply to the job.
+#
+# A checksum part errors when none of its patterns match a file, so the hooks
+# only use the module and build caches when the working directory has a go.mod
+# or go.work file.
+caches:
+  # The whole installs/go directory, because a partial version such as 1.24 is
+  # only a symlink to the patch release mise installed.
+  - name: setup_go_toolchain
+    cache_key:
+      - setup_go_toolchain_v1
+      - env: SETUP_GO_VERSION
+      - agent: os
+      - agent: arch
+    target_paths:
+      - mise/installs/go
+
+  # Falls back to the newest entry for the same Go version, OS, and arch, so a
+  # dependency change starts warm.
+  - name: setup_go_modules
+    cache_key:
+      - setup_go_modules_v1
+      - env: SETUP_GO_VERSION
+      - agent: os
+      - agent: arch
+        fallback_limit: true
+      - checksum: ["src/**/go.mod", "src/go.work*"]
+    target_paths:
+      - go/pkg/mod
+
+  # Saved entries are immutable, so the key includes the Go sources; otherwise
+  # GOCACHE would stay at its first save. The step part keeps steps that build
+  # different things, such as tests and lint, from sharing one entry. It comes
+  # after fallback_limit so steps without a key, whose step ID changes every
+  # build, still fall back.
+  - name: setup_go_build
+    cache_key:
+      - setup_go_build_v1
+      - env: SETUP_GO_VERSION
+      - agent: os
+      - agent: arch
+        fallback_limit: true
+      - agent: step
+      - checksum: ["src/**/go.mod", "src/go.work*", "src/**/*.go"]
+    target_paths:
+      - go/build

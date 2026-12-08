@@ -84,18 +84,26 @@ command exits 0. The caches are defined in
   directory (no `MISE_DATA_DIR` in the environment) and has to install Go.
 - Modules: `GOMODCACHE`, keyed by every `go.mod` below `dir` and any `go.work`
   files.
-- Build: `GOCACHE`, keyed by the pipeline, the step's `key` (or a hash of its
-  label, for steps without one), the module files, and every `.go` file below
-  `dir`.
+- Build: `GOCACHE`, keyed by the pipeline, the step, the module files, and
+  every `.go` file below `dir`.
 
 The module cache falls back to the newest entry for the same Go version, OS,
 and architecture, and the build cache to the newest entry for the same
-pipeline and step too, so a dependency or source change starts warm. A step's
-identity is a hash of its `key`, its label, and `dir`, so renaming a step or
-changing its label starts its build cache cold. Buildkite doesn't pass matrix
-values to plugins, so put `{{matrix}}` in a matrix step's label to give each
-job its own build cache. Saved entries can't be replaced, so every successful
-job whose `.go` files changed saves a new build cache entry.
+pipeline and step too, so a dependency or source change starts warm. Saved
+entries can't be replaced, so every successful job whose `.go` files changed
+saves a new build cache entry.
+
+A step's build cache identity is a hash of its `key`, its command, and `dir`.
+Renaming a step keeps its build cache, and the jobs of a `parallelism` step
+share one, since they run the same command. In return:
+
+- Matrix jobs that differ only in `env` or `agents` share one build cache. To
+  give each its own, put the matrix value in the command, such as
+  `go test -tags {{matrix}} ./...`.
+- Editing a step's command starts its build cache cold.
+- Steps without a command, such as a plugin's command hook, are identified by
+  their `key` and `dir` only, so keyless ones with the same `dir` share a
+  build cache. Add a `key` to separate them.
 
 The keys hash the `go.mod`, `go.work`, and `.go` files below `dir`, or below
 the `go.work` Go uses. In a git checkout they come from git's index, so they

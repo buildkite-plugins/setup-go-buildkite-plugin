@@ -46,6 +46,9 @@ setup() {
   unset BUILDKITE_PLUGINS
   unset BUILDKITE_STEP_KEY
   unset BUILDKITE_LABEL
+  unset BUILDKITE_COMMAND
+  unset BUILDKITE_PARALLEL_JOB
+  unset BUILDKITE_PARALLEL_JOB_COUNT
   unset SETUP_GO_STEP
   unset GOBIN
   unset GOCACHE
@@ -929,7 +932,7 @@ MOCK
   run ! grep -F "path mise ran" "${MISE_MOCK_LOG}"
 }
 
-@test "buildkite-cache gives each step key, label, and dir its own build cache identity" {
+@test "buildkite-cache identifies a step's build cache by key, command, and dir" {
   write_buildkite_agent_mock
   use_buildkite_cache_mise_dir
   export BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE="true"
@@ -938,26 +941,35 @@ MOCK
   printf 'module example.com/x\n\ngo 1.24.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/api/go.mod"
   printf 'module example.com/y\n\ngo 1.24.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/worker/go.mod"
 
-  # key|label|dir, one job per line. The first two are the same step in two
-  # builds (the step ID differs); the rest change one input each, such as a
-  # keyed matrix whose label Buildkite fills in per job.
-  while IFS='|' read -r key label dir; do
+  # group#key#label#command#dir#parallel job, one job per line. Jobs in a group
+  # must share an identity, and groups must differ. Group a is one step's
+  # parallel jobs, across builds and a rename; b and c are matrix jobs with the
+  # value in the command; f is two keyless steps without a command.
+  while IFS='#' read -r group key label command dir job; do
     export BUILDKITE_STEP_KEY="${key}" BUILDKITE_LABEL="${label}" BUILDKITE_STEP_ID="$RANDOM"
+    BUILDKITE_COMMAND="$(printf '%b' "${command}")"
+    export BUILDKITE_COMMAND BUILDKITE_PARALLEL_JOB="${job}" BUILDKITE_PARALLEL_JOB_COUNT=3
     export BUILDKITE_PLUGIN_SETUP_GO_DIR="${BUILDKITE_BUILD_CHECKOUT_PATH}/${dir}"
     : > "${BUILDKITE_ENV_FILE}"
     run bash hooks/pre-command
     [ "${status}" -eq 0 ]
-    grep -E "^export SETUP_GO_STEP=step-[0-9a-f]{16}$" "${BUILDKITE_ENV_FILE}" | cut -d= -f2 >> "${TEST_TMPDIR}/steps"
+    printf '%s %s\n' "${group}" "$(grep -E "^export SETUP_GO_STEP=step-[0-9a-f]{16}$" "${BUILDKITE_ENV_FILE}" | cut -d= -f2)" >> "${TEST_TMPDIR}/steps"
   done <<'JOBS'
-test|:golang: Test|api
-test|:golang: Test|api
-test|:golang: Test linux|api
-test|:golang: Test|worker
-|:golang: Test|api
+a#test#:golang: Test 0#go vet ./...\ngo test ./...#api#0
+a#test#:golang: Test 1#go vet ./...\ngo test ./...#api#1
+a#test#:golang: Unit tests#go vet ./...\ngo test ./...#api#2
+b#test#:golang: Test#go test -tags linux ./...#api#
+c#test#:golang: Test#go test -tags darwin ./...#api#
+d#test#:golang: Test#go vet ./...\ngo test ./...#worker#
+e##:golang: Test#go vet ./...\ngo test ./...#api#
+f##:golang: Lint##api#
+f##:golang: Tests##api#
+g#lint#:golang: Lint##api#
 JOBS
 
-  [ "$(sed -n 1p "${TEST_TMPDIR}/steps")" = "$(sed -n 2p "${TEST_TMPDIR}/steps")" ]
-  [ "$(sort -u "${TEST_TMPDIR}/steps" | wc -l)" -eq 4 ]
+  # Each group has exactly one identity, and no two groups share one.
+  [ "$(sort -u "${TEST_TMPDIR}/steps" | wc -l)" -eq 7 ]
+  [ "$(cut -d' ' -f2 "${TEST_TMPDIR}/steps" | sort -u | wc -l)" -eq 7 ]
 }
 
 @test "buildkite-cache step identity doesn't depend on the agent's build path" {

@@ -60,7 +60,7 @@ steps:
       - ./:
           dir: tests/fixtures/monorepo/services/worker
 
-  # Steps without a key are identified by their label and dir, which stay the
+  # Steps without a key are identified by their command and dir, which stay the
   # same between builds, unlike the step ID.
   - label: ":golang: Smoke: keyless step"
     command:
@@ -69,6 +69,39 @@ steps:
     plugins:
       - ./:
           dir: tests/fixtures/monorepo/services/api
+
+  # A step's build cache identity hashes its key, command, and dir, not its
+  # label. Parallel jobs run the same command, so they share one even though
+  # %n gives each a different label. Matrix jobs with the value in the command
+  # get one each. The check step compares what each job got.
+  - label: ":golang: Smoke: parallel %n of %t"
+    key: smoke-parallel
+    parallelism: 3
+    command:
+      - 'case "$${SETUP_GO_STEP}" in step-[0-9a-f]*) ;; *) echo "SETUP_GO_STEP=$${SETUP_GO_STEP}"; exit 1 ;; esac'
+      - 'buildkite-agent meta-data set "smoke-parallel-step-$${BUILDKITE_PARALLEL_JOB}" "$${SETUP_GO_STEP}"'
+      - "cd tests/fixtures/module && go build ./..."
+    plugins:
+      - ./:
+          dir: tests/fixtures/module
+
+  - label: ":golang: Smoke: matrix {{matrix}}"
+    key: smoke-matrix
+    matrix: ["alpha", "beta"]
+    command:
+      - 'buildkite-agent meta-data set "smoke-matrix-step-{{matrix}}" "$${SETUP_GO_STEP}"'
+      - "cd tests/fixtures/module && go vet -tags {{matrix}} ./..."
+    plugins:
+      - ./:
+          dir: tests/fixtures/module
+
+  - label: ":golang: Smoke: build cache identities"
+    depends_on: [smoke-parallel, smoke-matrix]
+    command:
+      - 'for i in 0 1 2; do buildkite-agent meta-data get "smoke-parallel-step-$${i}"; done | tee parallel'
+      - 'test "$$(sort -u parallel | wc -l)" -eq 1'
+      - 'for m in alpha beta; do buildkite-agent meta-data get "smoke-matrix-step-$${m}"; done | tee matrix'
+      - 'test "$$(sort -u matrix | wc -l)" -eq 2'
 
   # Without MISE_DATA_DIR, setup-go caches the toolchain itself. go install
   # must land in GOBIN, outside every cached directory, and the restored

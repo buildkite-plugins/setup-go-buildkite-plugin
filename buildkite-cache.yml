@@ -10,7 +10,7 @@
 # - SETUP_GO_MOD_HASH: a hash of the go.mod and go.work files, taken from git's
 #   index (untracked files don't count) or, outside git, from the files.
 # - SETUP_GO_SRC_HASH: the same, plus every .go file.
-# - SETUP_GO_STEP: a hash of the step key, label, and dir.
+# - SETUP_GO_STEP: a hash of the step key, command, and dir.
 #
 # The files come from the directory of the go.work Go uses, or from dir.
 caches:
@@ -49,7 +49,7 @@ caches:
   # this step's newest entry.
   - name: setup_go_build
     cache_key:
-      - setup_go_build_v3
+      - setup_go_build_v4
       - env: SETUP_GO_VERSION
       - agent: os
       - agent: arch

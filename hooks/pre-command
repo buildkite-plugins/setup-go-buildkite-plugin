@@ -705,8 +705,7 @@ select_buildkite_caches() {
   fi
 }
 
-# Identifies the step in the build cache key. The step ID changes every build,
-# so steps without a key use a hash of their label.
+# Prints the first 16 hex digits of the SHA-256 of stdin.
 short_sha256() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum | cut -c1-16
@@ -716,8 +715,9 @@ short_sha256() {
 }
 
 # Identifies the step in the build cache key: a hash of the step key, the
-# label (which Buildkite fills in per matrix job), and dir relative to the
-# checkout. The step ID changes every build, so it isn't used.
+# step's command, and dir relative to the checkout. Every parallel job of a
+# step has the same command, so they share it, and a label change keeps it.
+# The step ID changes every build, so it isn't used.
 build_cache_step_id() {
   local checkout
   local dir
@@ -728,7 +728,7 @@ build_cache_step_id() {
     "$checkout") dir="." ;;
     "$checkout"/*) dir="${dir#"$checkout"/}" ;;
   esac
-  printf 'step-%s' "$(printf '%s\n%s\n%s\n' "${BUILDKITE_STEP_KEY:-}" "${BUILDKITE_LABEL:-}" "$dir" | short_sha256)"
+  printf 'step-%s' "$(printf '%s\n%s\n%s\n' "${BUILDKITE_STEP_KEY:-}" "${BUILDKITE_COMMAND:-}" "$dir" | short_sha256)"
 }
 
 # Lists "<path> <hash>" for the Go module files, and with "src" also the .go

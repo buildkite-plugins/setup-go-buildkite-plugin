@@ -819,7 +819,10 @@ main() {
     apply_shell_exports "$mise_exports"
   fi
 
-  export_value PATH "${GOBIN:-${GO_BIN_DIR}}:${PATH}"
+  # mise sets GOBIN inside the Go install, which the toolchain cache saves, so
+  # point go install back at setup-go's own bin dir (or the caller's GOBIN).
+  export_value GOBIN "$GO_BIN_DIR"
+  export_value PATH "${GO_BIN_DIR}:${PATH}"
   go env -json GOVERSION GOROOT GOPATH GOMODCACHE GOCACHE GOBIN
 }
 

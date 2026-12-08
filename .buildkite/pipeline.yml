@@ -24,7 +24,10 @@ steps:
     command:
       - "cd tests/fixtures/module"
       - "go vet ./..."
-      - "go env GOVERSION GOCACHE GOMODCACHE"
+      - "go env GOVERSION GOCACHE GOMODCACHE GOBIN"
+      - "go install ."
+      - 'test -x "$${GOBIN}/fixture"'
+      - 'test ! -e "$$(go env GOROOT)/bin/fixture"'
     plugins:
       - ./:
           dir: tests/fixtures/module

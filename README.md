@@ -8,7 +8,7 @@ This plugin is intentionally opinionated:
 - repository-defined Go in `.tool-versions`, `mise.toml`, or `.mise.toml` is installed with `mise install go`
 - otherwise Go is installed via `mise install go@<version>`
 - `mise env --shell bash ...` is appended to `$BUILDKITE_ENV_FILE`
-- `GOCACHE`, `GOMODCACHE`, `GOPATH`, and `GOLANGCI_LINT_CACHE` are exported automatically
+- `GOCACHE`, `GOMODCACHE`, `GOPATH`, `GOBIN`, and `GOLANGCI_LINT_CACHE` are exported automatically
 - `MISE_DATA_DIR` defaults match `buildkite-plugins/mise-buildkite-plugin` so the toolchain cache is shared
 
 ## Examples
@@ -185,6 +185,7 @@ The plugin exports:
 - `GOCACHE`
 - `GOMODCACHE`
 - `GOPATH`
+- `GOBIN`
 - `GOLANGCI_LINT_CACHE`
 
 The plugin picks a cache root and a mise data dir:
@@ -203,6 +204,7 @@ cache root:
 
 - `GOCACHE=<cache root>/go/build`
 - `GOPATH=<cache root>/go`
+- `GOBIN=<cache root>/go/bin`, so `go install` never writes into the Go install
 - `GOMODCACHE=<cache root>/go/pkg/mod`
 - `GOLANGCI_LINT_CACHE=<cache root>/golangci-lint`
 

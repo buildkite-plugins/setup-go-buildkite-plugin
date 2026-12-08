@@ -132,6 +132,8 @@ case "${cmd}" in
       version="$(resolve_version "${4}")"
       echo "export GOROOT=\"${MISE_DATA_DIR}/installs/go/${version}\""
       echo "export PATH=\"${MISE_DATA_DIR}/installs/go/${version}/bin:\$PATH\""
+      # Like mise's Go backend, which points GOBIN inside the Go install.
+      echo "export GOBIN=\"${MISE_DATA_DIR}/installs/go/${version}/bin\""
       echo "env pwd=${PWD} $*" >> "${log_file}"
     else
       exit 1
@@ -932,4 +934,32 @@ MOCK
   # The same label gives the same value across builds; another label differs.
   [ "$(sed -n 1p "${TEST_TMPDIR}/steps")" = "$(sed -n 2p "${TEST_TMPDIR}/steps")" ]
   [ "$(sed -n 1p "${TEST_TMPDIR}/steps")" != "$(sed -n 3p "${TEST_TMPDIR}/steps")" ]
+}
+
+@test "points GOBIN outside the cached Go install that mise env sets it to" {
+  write_buildkite_agent_mock
+  use_buildkite_cache_mise_dir
+  bk_cache_root="${TEST_TMPDIR}/.setup-go-buildkite-cache/agent-1"
+  export BUILDKITE_PLUGIN_SETUP_GO_BUILDKITE_CACHE="true"
+  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
+
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+  grep -F "setup_go_toolchain" "${MISE_MOCK_LOG}"
+
+  run bash -c ". '${BUILDKITE_ENV_FILE}'; printf '%s\\n' \"\$GOBIN\" \"\$PATH\""
+  [ "${lines[0]}" = "${bk_cache_root}/go/bin" ]
+  [[ "${lines[0]}" != "${bk_cache_root}/mise/installs/go"* ]]
+  [[ "${lines[1]}" == "${bk_cache_root}/go/bin:"* ]]
+}
+
+@test "keeps a GOBIN set before the hook" {
+  export GOBIN="${TEST_TMPDIR}/my-bin"
+  export BUILDKITE_PLUGIN_SETUP_GO_VERSION="1.24.0"
+
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+
+  run bash -c ". '${BUILDKITE_ENV_FILE}'; printf '%s\\n' \"\$GOBIN\""
+  [ "${output}" = "${TEST_TMPDIR}/my-bin" ]
 }

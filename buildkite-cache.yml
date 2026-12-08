@@ -14,10 +14,11 @@
 caches:
   # The whole installs/go directory, because a partial version such as 1.24 is
   # only a symlink to the patch release mise installed. pre-command uses it only
-  # when mise's data dir is in this root and it has to install Go.
+  # when mise's data dir is in this root and it has to install Go, and points
+  # GOBIN outside it so go install can't add tools to the saved entry.
   - name: setup_go_toolchain
     cache_key:
-      - setup_go_toolchain_v1
+      - setup_go_toolchain_v2
       - env: SETUP_GO_VERSION
       - agent: os
       - agent: arch

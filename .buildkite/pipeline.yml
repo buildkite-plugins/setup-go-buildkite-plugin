@@ -20,6 +20,115 @@ steps:
       - mise#v1.1.0: ~
       - ./: ~
 
+  - label: ":golang: Buildkite Cache smoke test"
+    command:
+      - "cd tests/fixtures/module"
+      - "go vet ./..."
+      - "go env GOVERSION GOCACHE GOMODCACHE GOBIN"
+      - "go install ."
+      - 'test -x "$${GOBIN}/fixture"'
+      - 'test ! -e "$$(go env GOROOT)/bin/fixture"'
+    plugins:
+      - ./:
+          dir: tests/fixtures/module
+
+  # Buildkite Cache scenarios on hosted agents. Each step checks behavior that
+  # holds whether its caches are cold or warm.
+
+  # Two modules under one go.work, each in its own keyed step: each step gets
+  # its own build cache identity, and setup-go and go both use the go.work
+  # above dir.
+  - label: ":golang: Smoke: monorepo api"
+    key: smoke-monorepo-api
+    command:
+      - "cd tests/fixtures/monorepo/services/api"
+      - 'case "$${SETUP_GO_STEP}" in step-[0-9a-f]*) ;; *) echo "SETUP_GO_STEP=$${SETUP_GO_STEP}"; exit 1 ;; esac'
+      - 'test "$$(go env GOWORK)" = "$${BUILDKITE_BUILD_CHECKOUT_PATH}/tests/fixtures/monorepo/go.work"'
+      - "go build ./..."
+    plugins:
+      - ./:
+          dir: tests/fixtures/monorepo/services/api
+
+  - label: ":golang: Smoke: monorepo worker"
+    key: smoke-monorepo-worker
+    command:
+      - "cd tests/fixtures/monorepo/services/worker"
+      - 'case "$${SETUP_GO_STEP}" in step-[0-9a-f]*) ;; *) echo "SETUP_GO_STEP=$${SETUP_GO_STEP}"; exit 1 ;; esac'
+      - 'test "$$(go env GOWORK)" = "$${BUILDKITE_BUILD_CHECKOUT_PATH}/tests/fixtures/monorepo/go.work"'
+      - "go build ./..."
+    plugins:
+      - ./:
+          dir: tests/fixtures/monorepo/services/worker
+
+  # Steps without a key are identified by their command and dir, which stay the
+  # same between builds, unlike the step ID.
+  - label: ":golang: Smoke: keyless step"
+    command:
+      - 'case "$${SETUP_GO_STEP}" in step-[0-9a-f]*) ;; *) echo "SETUP_GO_STEP=$${SETUP_GO_STEP}"; exit 1 ;; esac'
+      - "cd tests/fixtures/monorepo/services/api && go build ./..."
+    plugins:
+      - ./:
+          dir: tests/fixtures/monorepo/services/api
+
+  # A step's build cache identity hashes its key, command, and dir, not its
+  # label. Parallel jobs run the same command, so they share one even though
+  # %n gives each a different label. Matrix jobs with the value in the command
+  # get one each. The check step compares what each job got.
+  - label: ":golang: Smoke: parallel %n of %t"
+    key: smoke-parallel
+    parallelism: 3
+    command:
+      - 'case "$${SETUP_GO_STEP}" in step-[0-9a-f]*) ;; *) echo "SETUP_GO_STEP=$${SETUP_GO_STEP}"; exit 1 ;; esac'
+      - 'buildkite-agent meta-data set "smoke-parallel-step-$${BUILDKITE_PARALLEL_JOB}" "$${SETUP_GO_STEP}"'
+      - "cd tests/fixtures/module && go build ./..."
+    plugins:
+      - ./:
+          dir: tests/fixtures/module
+
+  - label: ":golang: Smoke: matrix {{matrix}}"
+    key: smoke-matrix
+    matrix: ["alpha", "beta"]
+    command:
+      - 'buildkite-agent meta-data set "smoke-matrix-step-{{matrix}}" "$${SETUP_GO_STEP}"'
+      - "cd tests/fixtures/module && go vet -tags {{matrix}} ./..."
+    plugins:
+      - ./:
+          dir: tests/fixtures/module
+
+  - label: ":golang: Smoke: build cache identities"
+    depends_on: [smoke-parallel, smoke-matrix]
+    command:
+      - 'for i in 0 1 2; do buildkite-agent meta-data get "smoke-parallel-step-$${i}"; done | tee parallel'
+      - 'test "$$(sort -u parallel | wc -l)" -eq 1'
+      - 'for m in alpha beta; do buildkite-agent meta-data get "smoke-matrix-step-$${m}"; done | tee matrix'
+      - 'test "$$(sort -u matrix | wc -l)" -eq 2'
+
+  # Without MISE_DATA_DIR, setup-go caches the toolchain itself. go install
+  # must land in GOBIN, outside every cached directory, and the restored
+  # toolchain must hold only the Go distribution's own binaries.
+  - label: ":golang: Smoke: toolchain cache and go install"
+    env:
+      MISE_DATA_DIR: ""
+    command:
+      - 'case " $${SETUP_GO_BUILDKITE_CACHES} " in *" setup_go_toolchain "*) ;; *) echo "SETUP_GO_BUILDKITE_CACHES=$${SETUP_GO_BUILDKITE_CACHES}"; exit 1 ;; esac'
+      - 'test "$$(ls "$$(go env GOROOT)/bin" | tr "\n" " ")" = "go gofmt "'
+      - "cd tests/fixtures/module && go install ."
+      - 'test "$$(command -v fixture)" = "$${GOBIN}/fixture"'
+      - 'case "$${GOBIN}" in "$${SETUP_GO_BUILDKITE_CACHE_DIR}"/mise/*|"$${SETUP_GO_BUILDKITE_CACHE_DIR}"/go/pkg/*|"$${SETUP_GO_BUILDKITE_CACHE_DIR}"/go/build*) echo "GOBIN is inside a cached directory: $${GOBIN}"; exit 1 ;; esac'
+    plugins:
+      - ./:
+          dir: tests/fixtures/module
+
+  # An explicit mise-version wins over the mise on the hosted image.
+  - label: ":golang: Smoke: mise-version"
+    command:
+      - 'mise --version | grep -q "^2026.12.5 "'
+      - "cd tests/fixtures/module && go vet ./..."
+    plugins:
+      - ./:
+          dir: tests/fixtures/module
+          mise-version: 2026.12.5
+
   - label: ":shell: Shellcheck"
     command:
       - 'export PATH="$${MISE_DATA_DIR:-$${HOME}/.local/share/mise}/bin:$${PATH}"'

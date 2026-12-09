@@ -4,11 +4,11 @@ Install Go via [mise](https://mise.jdx.dev/), export the Go toolchain into the B
 
 This plugin is intentionally opinionated:
 
-- `mise` is installed if missing or at the wrong version
+- the `mise` on the PATH is used; mise is installed if missing or when `mise-version` is set
 - repository-defined Go in `.tool-versions`, `mise.toml`, or `.mise.toml` is installed with `mise install go`
-- otherwise Go is installed via `mise install go@<version>`
+- otherwise Go is installed via `mise install go@<version>`, unless the `go` on the PATH already reports that version
 - `mise env --shell bash ...` is appended to `$BUILDKITE_ENV_FILE`
-- `GOCACHE`, `GOMODCACHE`, `GOPATH`, and `GOLANGCI_LINT_CACHE` are exported automatically
+- `GOCACHE`, `GOMODCACHE`, `GOPATH`, `GOBIN`, and `GOLANGCI_LINT_CACHE` are exported automatically
 - `MISE_DATA_DIR` defaults match `buildkite-plugins/mise-buildkite-plugin` so the toolchain cache is shared
 
 ## Examples
@@ -19,7 +19,7 @@ This plugin is intentionally opinionated:
 steps:
   - label: ":golang: Test"
     plugins:
-      - setup-go#v0.1.1:
+      - setup-go#v0.2.0:
           version: 1.27.3
     command: go test ./...
 ```
@@ -30,7 +30,7 @@ steps:
 steps:
   - label: ":golang: Test"
     plugins:
-      - setup-go#v0.1.1: ~
+      - setup-go#v0.2.0: ~
     command: go test ./...
 ```
 
@@ -39,7 +39,7 @@ If `version` and `version-file` are unset, the plugin searches `dir` in this ord
 1. `.tool-versions`
 2. `mise.toml`
 3. `.mise.toml`
-4. `go.work`
+4. the `go.work` Go uses (`GOWORK`, or the nearest one in `dir` or a parent)
 5. `go.mod`
 
 For `go.mod` and `go.work`, `toolchain go1.x.y` wins over `go 1.x`, while `toolchain default` falls back to the `go` directive.
@@ -50,34 +50,57 @@ For `go.mod` and `go.work`, `toolchain go1.x.y` wins over `go 1.x`, while `toolc
 steps:
   - label: ":golang: Test backend"
     plugins:
-      - setup-go#v0.1.1:
+      - setup-go#v0.2.0:
           dir: backend
-    command: go test ./...
+    command: cd backend && go test ./...
 ```
 
-### Hosted agent cache volumes
+### Buildkite Cache
+
+On Buildkite hosted agents, the plugin restores Go modules (`GOMODCACHE`) and
+builds (`GOCACHE`) from [Buildkite Cache](https://buildkite.com/docs/pipelines/configure/cache)
+before the command and saves them after it succeeds. Elsewhere, set
+`buildkite-cache: true`; it needs Buildkite agent v4.0.3 or later. When the
+plugin installs Go into its own cache directory, it caches the toolchain too
+(not on hosted agents, whose images set `MISE_DATA_DIR`).
 
 ```yml
-cache: ".buildkite/cache-volume"
-
 steps:
   - label: ":golang: Test"
+    key: test
     plugins:
-      - setup-go#v0.1.1: ~
+      - setup-go#v0.2.0:
+          buildkite-cache: true
     command: go test ./...
 ```
 
-When running on Buildkite hosted agents, the plugin automatically uses `/cache/bkcache/mise` for `MISE_DATA_DIR` and `/cache/bkcache/setup-go` for Go caches when a cache volume is attached. Buildkite only mounts that volume when the pipeline or step defines `cache`, so you still need to request one in `pipeline.yml`.
+- Each step's build cache is identified by its `key`, command, and `dir`. Set
+  `key:` so keyless steps with the same command, or no command, don't share one.
+- Matrix jobs share a build cache unless the matrix value is in the command,
+  such as `go test -tags {{matrix}} ./...`. Parallel jobs of a step share one.
+- Directories set with `MISE_DATA_DIR`, `GOCACHE`, `GOMODCACHE`, or `GOPATH`
+  aren't cached.
+- Saved entries hold executables, so use a cache registry policy that stops
+  untrusted builds, such as forks, from saving them.
+
+## Upgrading to v0.2.0
+
+- The hosted agent cache volume (`/cache/bkcache`) is no longer used; Buildkite
+  Cache is on by default on hosted agents instead. Drop a `cache:` volume that
+  only setup-go used.
+- Without `mise-version`, the plugin uses the `mise` on the PATH instead of
+  installing the latest.
 
 ## Configuration
 
 - `version`: Go version to install, for example `1.27.3`. Highest precedence.
 - `version-file`: file containing the Go version. Relative paths are resolved from `dir`.
-- `dir`: directory used for version discovery. Defaults to the checkout directory.
-- `mise-version` (default: `latest`): mise version to install.
+- `dir`: directory used for version discovery and cache keys. Relative paths are resolved from the checkout. Defaults to the checkout directory. It doesn't change where the command runs.
+- `mise-version`: mise version to install. Defaults to the `mise` on the PATH, or `latest` when there's none.
+- `buildkite-cache` (default: `true` on Buildkite hosted agents, `false` elsewhere): restore and save Go caches with [Buildkite Cache](#buildkite-cache). Off when `cache-root` is set.
 - `cache-root`: root directory for `GOCACHE`, `GOMODCACHE`, `GOPATH`, and `GOLANGCI_LINT_CACHE`. When set, `MISE_DATA_DIR` is colocated under `<cache-root>/mise`.
 
-The default follows the latest mise release and replaces a cached installation
+Without a mise on the PATH, the default follows the latest mise release and replaces a cached installation
 when its reported version differs. Mise `2026.10.17` includes the eMudhra TLS
 remediation; if you pin `mise-version`, select that release or a later patched
 release. Bootstrap downloads use the host's `curl` and CA trust; this plugin does
@@ -97,11 +120,12 @@ The plugin exports:
 - `GOCACHE`
 - `GOMODCACHE`
 - `GOPATH`
+- `GOBIN`
 - `GOLANGCI_LINT_CACHE`
 
 Default `MISE_DATA_DIR` values match `buildkite-plugins/mise-buildkite-plugin`:
 
-- hosted agents with a cache volume: `/cache/bkcache/mise`
+- with Buildkite Cache on: `.setup-go-buildkite-cache/$BUILDKITE_AGENT_NAME/mise` beside the checkout
 - `XDG_DATA_HOME/mise` when `XDG_DATA_HOME` is set
 - `~/.local/share/mise` otherwise
 
@@ -109,8 +133,11 @@ The Go cache defaults under `cache-root` are:
 
 - `GOCACHE=<cache-root>/go/build`
 - `GOPATH=<cache-root>/go`
+- `GOBIN=<cache-root>/go/bin`
 - `GOMODCACHE=<cache-root>/go/pkg/mod`
 - `GOLANGCI_LINT_CACHE=<cache-root>/golangci-lint`
+
+With Buildkite Cache on, `<cache-root>` is `.setup-go-buildkite-cache/$BUILDKITE_AGENT_NAME` beside the checkout.
 
 `PATH` is also prefixed with `${GOBIN:-${GOPATH}/bin}` so installed Go tools remain available in later commands.
 

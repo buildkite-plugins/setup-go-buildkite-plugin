@@ -23,3 +23,7 @@ configuration:
     cache-root:
       type: string
       description: Root directory to use for Go caches, and for mise data when you want it colocated there.
+    buildkite-cache:
+      type: boolean
+      default: false
+      description: Restore the Go toolchain, module cache, and build caches from Buildkite Cache, and save them after the command succeeds. Needs Buildkite agent v4.0.3 or later.

@@ -561,6 +561,215 @@ ensure_cache_dirs() {
   mkdir -p "$MISE_BIN" "$GO_BUILD_CACHE_DIR" "$GO_MOD_CACHE_DIR" "$GO_BIN_DIR" "$GOLANGCI_LINT_CACHE_DIR"
 }
 
+buildkite_cache_enabled() {
+  local value
+
+  value="$(plugin_cfg buildkite-cache)"
+  case "$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')" in
+    ""|0|false|no|off)
+      return 1
+      ;;
+    1|true|yes|on)
+      return 0
+      ;;
+    *)
+      echo "Invalid boolean value for buildkite-cache: ${value}" >&2
+      exit 1
+      ;;
+  esac
+}
+
+yaml_string() {
+  local value="$1"
+
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  printf '"%s"' "$value"
+}
+
+yaml_checksum_list() {
+  local candidate
+  local -a found=()
+
+  for candidate in "$@"; do
+    if [ -f "${WORKING_DIRECTORY}/${candidate}" ]; then
+      found+=("$(yaml_string "${CACHE_WORK_PREFIX}${candidate}")")
+    fi
+  done
+
+  (IFS=,; printf '%s' "${found[*]}")
+}
+
+# Writes Buildkite Cache definitions for the Go toolchain, module cache, and
+# build caches. The toolchain caches all of installs/go, because a partial
+# version such as 1.24 is only a symlink to the patch release mise installed.
+# Module and build keys fall back to the newest entry for the same Go version,
+# OS, and architecture, so a go.sum or source change starts warm.
+#
+# This would be a static cache.yml, but the agent can't yet expand variables in
+# target_paths or resolve checksums from a directory other than the one the
+# targets are relative to, so the paths are filled in here.
+write_buildkite_cache_config() {
+  local config_file="$1"
+  local module_files go_version toolchain_dir mod_dir build_dir lint_dir go_files lint_config
+
+  module_files="$(yaml_checksum_list go.mod go.sum go.work go.work.sum)"
+  go_version="$(yaml_string "go-${GO_VERSION}")"
+  toolchain_dir="$(yaml_string "$(cache_target_path "${MISE_DIR}/installs/go")")"
+
+  cat > "$config_file" <<EOF
+caches:
+  - name: setup_go_toolchain
+    cache_key:
+      - setup_go_toolchain_v1
+      - agent: os
+      - agent: arch
+      - ${go_version}
+    target_paths:
+      - ${toolchain_dir}
+EOF
+
+  # Without a module file there is nothing to key the module and build caches on.
+  [ -n "$module_files" ] || return 0
+
+  mod_dir="$(yaml_string "$(cache_target_path "$GO_MOD_CACHE_DIR")")"
+  build_dir="$(yaml_string "$(cache_target_path "$GO_BUILD_CACHE_DIR")")"
+  lint_dir="$(yaml_string "$(cache_target_path "$GOLANGCI_LINT_CACHE_DIR")")"
+  go_files="$(yaml_string "${CACHE_WORK_PREFIX}**/*.go")"
+  lint_config="$(yaml_string "${CACHE_WORK_PREFIX}.golangci.*")"
+
+  cat >> "$config_file" <<EOF
+  - name: setup_go_modules
+    cache_key:
+      - setup_go_modules_v1
+      - ${go_version}
+      - agent: os
+      - agent: arch
+        fallback_limit: true
+      - checksum: [${module_files}]
+    target_paths:
+      - ${mod_dir}
+  - name: setup_go_build
+    cache_key:
+      - setup_go_build_v1
+      - ${go_version}
+      - agent: os
+      - agent: arch
+        fallback_limit: true
+      - checksum: [${module_files},${go_files},${lint_config}]
+    target_paths:
+      - ${build_dir}
+      - ${lint_dir}
+EOF
+}
+
+# Restores the Go caches before Go is installed or used. The post-command hook
+# saves them again, using the config path exported here.
+restore_buildkite_cache() {
+  local -a restore_names
+
+  if [ "$CACHE_ROOT_SOURCE" = "Buildkite hosted agent cache volume" ]; then
+    echo "Skipping Buildkite Cache: Go caches are on the hosted cache volume"
+    return
+  fi
+
+  if ! command -v buildkite-agent >/dev/null 2>&1 || ! buildkite-agent cache restore --help >/dev/null 2>&1; then
+    echo "Skipping Buildkite Cache: buildkite-agent cache needs agent v4.0.3 or later" >&2
+    return
+  fi
+
+  CACHE_CONFIG_FILE="$(mktemp "${TMPDIR:-/tmp}/setup-go-cache.XXXXXX")"
+  write_buildkite_cache_config "$CACHE_CONFIG_FILE"
+
+  # A restore deletes each target before extracting, so only restore into
+  # directories no other job can be using. See restorable.
+  restore_names=()
+  if restorable "${MISE_DIR}/installs/go"; then
+    restore_names+=(--name setup_go_toolchain)
+  fi
+  if grep -qF "name: setup_go_modules" "$CACHE_CONFIG_FILE"; then
+    if restorable "$GO_MOD_CACHE_DIR"; then
+      restore_names+=(--name setup_go_modules)
+    fi
+    if restorable "$GO_BUILD_CACHE_DIR" && restorable "$GOLANGCI_LINT_CACHE_DIR"; then
+      restore_names+=(--name setup_go_build)
+    fi
+  fi
+
+  if [ "${#restore_names[@]}" -eq 0 ]; then
+    echo "Skipping Buildkite Cache restore: the Go cache directories may be shared with other jobs"
+    return
+  fi
+
+  echo "Restoring Go caches from Buildkite Cache"
+  (
+    cd "$CACHE_RUN_DIR"
+    buildkite-agent cache restore --cache-config-file "$CACHE_CONFIG_FILE" "${restore_names[@]}"
+  )
+}
+
+under_private_root() {
+  [ -n "$PRIVATE_CACHE_ROOT" ] && [[ "$1" == "$PRIVATE_CACHE_ROOT"/* ]]
+}
+
+# Hosted agents run one job per ephemeral instance, so nothing else can be using
+# any directory there, including the image's preset MISE_DATA_DIR. Elsewhere,
+# only the agent-private root is safe to restore into.
+restorable() {
+  [ "${BUILDKITE_COMPUTE_TYPE:-self-hosted}" = "hosted" ] || under_private_root "$1"
+}
+
+# With buildkite-cache on, the default cache root and mise data dir move next to
+# the checkout. Buildkite's build path is per agent and an agent runs one job at
+# a time, so a restore can never replace files another job is using.
+use_private_cache_root() {
+  local checkout
+  local working
+
+  PRIVATE_CACHE_ROOT=""
+  PRIVATE_CACHE_ROOT_RELATIVE=""
+  CACHE_RUN_DIR="$WORKING_DIRECTORY"
+  CACHE_WORK_PREFIX=""
+  if ! buildkite_cache_enabled || [ "$CACHE_ROOT_SOURCE" = "Buildkite hosted agent cache volume" ] || [ -n "$(plugin_cfg cache-root)" ]; then
+    return
+  fi
+
+  checkout="$(cd "${BUILDKITE_BUILD_CHECKOUT_PATH:-$WORKING_DIRECTORY}" && pwd -P)"
+  working="$(cd "$WORKING_DIRECTORY" && pwd -P)"
+  case "$working" in
+    "$checkout"|"$checkout"/*) ;;
+    *)
+      echo "Skipping the job-private Buildkite Cache root: dir is outside the checkout" >&2
+      return
+      ;;
+  esac
+
+  # The agent only archives targets inside the directory the cache commands run
+  # from, so run them from the checkout's parent and name the private root and
+  # checksum files relative to it. Those paths are the same on every agent.
+  CACHE_RUN_DIR="$(dirname "$checkout")"
+  CACHE_WORK_PREFIX="$(basename "$checkout")${working#"$checkout"}/"
+  PRIVATE_CACHE_ROOT_RELATIVE=".setup-go-buildkite-cache"
+  PRIVATE_CACHE_ROOT="${CACHE_RUN_DIR}/.setup-go-buildkite-cache"
+  mkdir -p "$PRIVATE_CACHE_ROOT"
+
+  CACHE_ROOT_SOURCE="agent-private Buildkite Cache root"
+  CACHE_ROOT="$PRIVATE_CACHE_ROOT"
+  if [ -z "${MISE_DATA_DIR:-}" ]; then
+    MISE_DIR_SOURCE="$CACHE_ROOT_SOURCE"
+    MISE_DIR="${PRIVATE_CACHE_ROOT}/mise"
+  fi
+}
+
+# Cache targets inside the private root use its relative path; others stay absolute.
+cache_target_path() {
+  if under_private_root "$1"; then
+    printf '%s' "${PRIVATE_CACHE_ROOT_RELATIVE}${1#"$PRIVATE_CACHE_ROOT"}"
+  else
+    printf '%s' "$1"
+  fi
+}
+
 main() {
   local current_mise_version
   local requested_mise_version_raw
@@ -571,6 +780,7 @@ main() {
   resolve_working_directory
   resolve_cache_root
   resolve_mise_dir
+  use_private_cache_root
   resolve_go_cache_dirs
 
   MISE_BIN="${MISE_DIR}/bin"
@@ -606,6 +816,11 @@ main() {
   resolve_go_version
   echo "Using Go version: ${GO_VERSION} (${GO_VERSION_SOURCE})"
 
+  CACHE_CONFIG_FILE=""
+  if buildkite_cache_enabled; then
+    restore_buildkite_cache
+  fi
+
   run_mise --version
   run_mise install "$GO_MISE_TARGET"
 
@@ -616,6 +831,10 @@ main() {
   export_value GOPATH "$GO_PATH_DIR"
   export_value GOMODCACHE "$GO_MOD_CACHE_DIR"
   export_value GOLANGCI_LINT_CACHE "$GOLANGCI_LINT_CACHE_DIR"
+  if [ -n "$CACHE_CONFIG_FILE" ]; then
+    export_value SETUP_GO_BUILDKITE_CACHE_CONFIG "$CACHE_CONFIG_FILE"
+    export_value SETUP_GO_BUILDKITE_CACHE_DIR "$CACHE_RUN_DIR"
+  fi
   mise_exports="$(run_mise env --shell bash "$GO_MISE_TARGET")"
   apply_shell_exports "$mise_exports"
 

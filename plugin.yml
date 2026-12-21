@@ -15,11 +15,13 @@ configuration:
       description: Path to a file containing the Go version. Relative paths are resolved from dir.
     dir:
       type: string
-      description: Directory where version discovery runs. Defaults to the checkout directory.
+      description: Directory where version discovery runs and whose Go files key the caches. Defaults to the checkout directory. It doesn't change where the command runs.
     mise-version:
       type: string
-      default: latest
-      description: Version of mise to install, for example 2026.3.9.
+      description: Version of mise to install, for example 2026.3.9 or latest. When unset, setup-go uses the mise on the PATH, or installs the latest when there's none.
     cache-root:
       type: string
       description: Root directory to use for Go caches, and for mise data when you want it colocated there.
+    buildkite-cache:
+      type: boolean
+      description: Restore the Go module and build caches from Buildkite Cache, and save them after the command succeeds. Also caches the Go toolchain when setup-go installs it into its own cache directory (not when MISE_DATA_DIR is set, as on Buildkite hosted agents). Defaults to true on Buildkite hosted agents and false elsewhere. Needs Buildkite agent v4.0.3 or later.
